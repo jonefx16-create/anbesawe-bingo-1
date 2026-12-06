@@ -1,14 +1,34 @@
 'use strict';
 
+function isAmountFragment(token) {
+    return /BIRR|TELEBIRR/.test(token) || /^(?:ETB|BIRR|BR)?\d+(?:BIRR|BR|ETB)?$/.test(token);
+}
+
+function labeledTxRef(msg) {
+    const re = /(?:TRANSACTION(?:\s+NUMBER)?|TXN(?:\s*ID)?|REF(?:ERENCE)?(?:\s+NO)?|RECEIPT(?:\s+(?:NO|NUMBER))?)\s*(?:IS|:)?\s*([A-Z0-9]{6,24})/g;
+    let match;
+    while ((match = re.exec(msg))) {
+        const token = match[1];
+        if (!/\d/.test(token) || isAmountFragment(token)) continue;
+        return token;
+    }
+    return null;
+}
+
 function getTxRef(text) {
     if (!text || typeof text !== 'string') return null;
     const msg = text.toUpperCase().replace(/\n/g, ' ');
-    const ftMatch = msg.match(/\b(FT[0-9A-Z]{5,15})\b/);
+    const labeled = labeledTxRef(msg);
+    if (labeled) return labeled;
+    // CBE receipt links use ids longer than 17 characters, such as FT260708LN6D7462222.
+    const ftMatch = msg.match(/\b(FT[0-9A-Z]{5,22})\b/);
     if (ftMatch) return ftMatch[1];
-    const matches = msg.match(/\b(?![A-Z]+\b)(?!\d+\b)[A-Z0-9]{6,15}\b/g);
-    if (matches && matches.length > 0) return matches[0];
+    const matches = msg.match(/\b(?![A-Z]+\b)(?!\d+\b)[A-Z0-9]{6,15}\b/g) || [];
+    for (let i = 0; i < matches.length; i++) {
+        if (!isAmountFragment(matches[i])) return matches[i];
+    }
     const exact = msg.replace(/\s+/g, '');
-    if (exact.length >= 6 && exact.length <= 15 && !/^\d+$/.test(exact)) return exact;
+    if (exact.length >= 6 && exact.length <= 15 && !/^\d+$/.test(exact) && !isAmountFragment(exact)) return exact;
     return null;
 }
 
@@ -22,11 +42,13 @@ function getBankAmount(text) {
 }
 
 function isReceivingBankSms(text) {
-    return /received|credited|gebi|into your account|deposit/i.test(String(text || ''));
+    // ተቀብለዋል / ገቢ are the Amharic credit lines Telebirr and CBE send.
+    return /received|credited|gebi|ገቢ|ተቀብለ|into your account|deposit/i.test(String(text || ''));
 }
 
 function isOutboundBankSms(text) {
-    return /transfer|transferred|debited|out of your account/i.test(String(text || ''));
+    // አስተላልፈዋል / ከፍለዋል are the Amharic "you sent" and "you paid" lines.
+    return /transfer|transferred|debited|out of your account|አስተላልፈ|ከፍለዋል|ወጪ\s*ተደርጓል/i.test(String(text || ''));
 }
 
 function isEmptySlip(smsText) {
@@ -38,7 +60,8 @@ function isLegitimateDepositReceipt(smsText) {
     if (!text) return false;
     if (!getTxRef(text)) return false;
     if (getBankAmount(text) <= 0) return false;
-    if (!isReceivingBankSms(text) || isOutboundBankSms(text)) return false;
+    if (!isReceivingBankSms(text)) return false;
+    if (isOutboundBankSms(text) && !/received|credited|ገቢ|ተቀብለ/i.test(text)) return false;
     return true;
 }
 

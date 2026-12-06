@@ -34,6 +34,21 @@ assert.strictEqual(sms.extractWebhookSecret({}, { secret: SECRET }, {}), SECRET)
 assert.strictEqual(sms.extractWebhookSecret({}, undefined, { 'x-webhook-secret': SECRET }), SECRET);
 assert.strictEqual(sms.extractWebhookSecret({}, undefined, {}), '');
 
+const AMHARIC_IN = 'ውድ ደንበኛ፣ ከ ABEBE KEBEDE(2519****1234) ብር 100.00 ተቀብለዋል። የግብይት ቁጥር DAV4D0PVWS ነው። የአሁኑ ቀሪ ሂሳብ ብር 500.00 ነው።';
+const AMHARIC_OUT = 'ውድ ABEBE፣ ወደ KEBEDE CHALA ብር 500.00 አስተላልፈዋል። የግብይት ቁጥር DB25ELPHRL።';
+const CBE_LONG = 'Dear Customer your Account 1*********1234 has been Credited with ETB 500.00. https://apps.cbe.com.et:100/?id=FT260708LN6D7462222';
+const CBE_BIRR = 'Dear Customer You have received 150.00Birr from JOHN DOE. Txn ID CBE12AB34. Balance 400.00Birr.';
+const RECEIVED_TRANSFER = 'You have received a transfer of ETB 100.00. Transaction number is DAV4D0PVWS.';
+assert.strictEqual(receipts.isReceivingBankSms(AMHARIC_IN), true);
+assert.strictEqual(receipts.isOutboundBankSms(AMHARIC_OUT), true);
+assert.strictEqual(receipts.getTxRef(AMHARIC_IN), 'DAV4D0PVWS');
+assert.strictEqual(receipts.getBankAmount(AMHARIC_IN), 100);
+assert.strictEqual(receipts.getTxRef(CBE_LONG), 'FT260708LN6D7462222');
+assert.strictEqual(receipts.getTxRef(CBE_BIRR), 'CBE12AB34');
+assert.strictEqual(receipts.isLegitimateDepositReceipt(AMHARIC_IN), true);
+assert.strictEqual(receipts.isLegitimateDepositReceipt(AMHARIC_OUT), false);
+assert.strictEqual(receipts.isLegitimateDepositReceipt(RECEIVED_TRANSFER), true);
+
 const root = path.join(__dirname, '..');
 const serverSrc = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
 const admin = fs.readFileSync(path.join(root, 'public', 'admin.html'), 'utf8');
@@ -197,6 +212,47 @@ async function main() {
         });
         assert.strictEqual(sent.status, 200);
         assert.strictEqual(sent.json.msg, 'Not a receiving message');
+
+        const amharicBody = 'from=127&content=' + encodeURIComponent(AMHARIC_IN);
+        const amharic = await request(server, {
+            path: sms.SMS_WEBHOOK_PATH + '?secret=' + encodeURIComponent(SECRET),
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'Content-Length': Buffer.byteLength(amharicBody) },
+            body: amharicBody
+        });
+        assert.strictEqual(amharic.status, 200);
+        assert.strictEqual(amharic.json.success, true);
+        assert.strictEqual(amharic.json.txRef, 'DAV4D0PVWS');
+        assert.strictEqual(amharic.json.amount, 100);
+
+        const amharicSent = 'from=127&content=' + encodeURIComponent(AMHARIC_OUT);
+        const sentAm = await request(server, {
+            path: sms.SMS_WEBHOOK_PATH + '?secret=' + encodeURIComponent(SECRET),
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'Content-Length': Buffer.byteLength(amharicSent) },
+            body: amharicSent
+        });
+        assert.strictEqual(sentAm.status, 200);
+        assert.strictEqual(sentAm.json.msg, 'Not a receiving message');
+
+        const cbeBody = JSON.stringify({ text: CBE_LONG });
+        const cbe = await request(server, {
+            path: sms.SMS_WEBHOOK_PATH + '?secret=' + encodeURIComponent(SECRET),
+            headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(cbeBody) },
+            body: cbeBody
+        });
+        assert.strictEqual(cbe.status, 200);
+        assert.strictEqual(cbe.json.success, true);
+        assert.strictEqual(cbe.json.txRef, 'FT260708LN6D7462222');
+        assert.strictEqual(cbe.json.amount, 500);
+
+        const transferIn = JSON.stringify({ content: RECEIVED_TRANSFER });
+        const keptTransfer = await request(server, {
+            path: sms.SMS_WEBHOOK_PATH + '?secret=' + encodeURIComponent(SECRET),
+            headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(transferIn) },
+            body: transferIn
+        });
+        assert.strictEqual(keptTransfer.status, 200);
+        assert.strictEqual(keptTransfer.json.success, true);
+        assert.strictEqual(keptTransfer.json.txRef, 'DAV4D0PVWS');
 
         const plain = await request(server, {
             path: sms.SMS_WEBHOOK_PATH + '?secret=' + encodeURIComponent(SECRET),
