@@ -5176,15 +5176,19 @@ async function declareWinners(winners, winCtx) {
     // Lock before any await. The draw tick does not wait on this function.
     gameState = "FINISHED";
     gameClock = GLOBAL_SETTINGS.winPopupTimer || 12;
+    const kazenaBotSolo = GLOBAL_SETTINGS.vaultOneSpreadEnabled === true
+        && (Number(GLOBAL_SETTINGS.virtualPrizePool) || 0) > 0
+        && gameEngine.kazenaBotSoloShape(roundKazenaShape);
     (winners || []).forEach((w) => {
         if (w && w.ticket) applyFrozenGrid(w.ticket);
     });
     (winners || []).forEach((w) => {
+        if (kazenaBotSolo) return;
         if (!w || !w.ticket || (w.player && w.player.isBot)) return;
         if (!w.authenticClose && !w.syntheticClose) return;
         gameEngine.closeWinningTicket(w.ticket, calledNumbers);
     });
-    const flagged = (winners || []).filter((w) => w && w.player && !w.player.isBot && (w.authenticClose || w.syntheticClose));
+    const flagged = kazenaBotSolo ? [] : (winners || []).filter((w) => w && w.player && !w.player.isBot && (w.authenticClose || w.syntheticClose));
     for (let i = 0; i < flagged.length; i++) {
         await persistClosedWinner(flagged[i]);
     }
@@ -5227,18 +5231,21 @@ async function declareWinners(winners, winCtx) {
         }
         return added.length;
     }
-    await foldMissedRealWinners();
+    if (!kazenaBotSolo) await foldMissedRealWinners();
     lockedRoster = captureSettlementRoster(lockedGameId);
-    winners = gameEngine.absorbMissedRealWinners(
-        winners,
-        lockedRoster,
-        roundCacheEntries(lockedGameId),
-        lockedCalled,
-        gridOfLocked,
-        winCtx.eligCtx
-    );
+    if (!kazenaBotSolo) {
+        winners = gameEngine.absorbMissedRealWinners(
+            winners,
+            lockedRoster,
+            roundCacheEntries(lockedGameId),
+            lockedCalled,
+            gridOfLocked,
+            winCtx.eligCtx
+        );
+    }
     if (!winners.length) return;
     winners.forEach((winner) => {
+        if (kazenaBotSolo) return;
         if (!winner || !winner.ticket || winner.ticket.isClosed) return;
         if (winner.player && winner.player.isBot) return;
         const phone = winner.player && winner.player.phone;
@@ -5250,19 +5257,20 @@ async function declareWinners(winners, winCtx) {
             persistClosedWinner(winner).catch(() => {});
         }
     });
-    if (!roundSoloRecorded) {
-        roundSoloRecorded = true;
-        botWinController.recordCompletedGame(winners);
-    }
-
     const kazenaFunding = GLOBAL_SETTINGS.vaultOneSpreadEnabled === true && (Number(GLOBAL_SETTINGS.virtualPrizePool) || 0) > 0;
     if (kazenaFunding && roundKazenaShape && roundKazenaShape.active) {
         const roster = Object.values(lockedRoster || activePlayers);
         winners = gameEngine.applyKazenaWinnerShape(winners, roster, roundKazenaShape);
+        winners = gameEngine.keepKazenaPayoutWinners(winners, roundKazenaShape);
         winners.forEach((winner) => {
             if (!winner || !winner.kazenaSeat || !winner.ticket) return;
             try { gameEngine.closeWinningTicket(winner.ticket, lockedCalled); } catch (err) {}
         });
+    }
+    if (!winners.length) return;
+    if (!roundSoloRecorded) {
+        roundSoloRecorded = true;
+        botWinController.recordCompletedGame(winners);
     }
 
     syncPrizePoolFromSeats();
@@ -5767,11 +5775,14 @@ setInterval(() => {
                 return Number(e.gameId || e.roundId || gameId) === Number(gameId);
             });
             const sameBallGrid = (ticket) => assignedCardGrid(ticket);
-            // A correct human close already on the called list stops the next ball.
-            // Bonus and cooldown filters do not un-lock that card.
+            // Kazena 1 off: a correct human close already on the called list stops
+            // the next ball. Bonus and cooldown filters do not un-lock that card.
+            // Kazena 1 on: that card stays unlocked so a bot can match the same
+            // round and take a share. A bot that has already matched still stops.
             const priorWinners = gameEngine.collectSameBallWinners(activePlayers, roundEntriesForTick, calledNumbers, sameBallGrid);
             const priorAllowed = gameEngine.dropDeniedBonusWinners(priorWinners, eligCtx);
-            const alreadyWon = priorAllowed.length > 0 || priorWinners.some((w) => gameEngine.isLockedHumanWinner(w));
+            const kazenaCardOpen = GLOBAL_SETTINGS.vaultOneSpreadEnabled === true && (Number(GLOBAL_SETTINGS.virtualPrizePool) || 0) > 0;
+            const alreadyWon = gameEngine.priorBingoStopsDraw(priorAllowed, priorWinners, kazenaCardOpen);
 
             if (indexedDraw && !alreadyWon) {
                 const classified = roundLineIndex.classifyPools(currentDrawSequence, {
@@ -5992,7 +6003,13 @@ setInterval(() => {
                 if (Number.isInteger(cardId)) seenWinCards.add(cardId);
             }
 
-            if (winnersThisRound.length > 0) {
+            const kazenaKeepPlaying = gameEngine.kazenaRoundStillOpen(
+                kazenaCardOpen ? roundKazenaShape : null,
+                winnersThisRound,
+                calledNumbers.length,
+                gameEngine.HARD_CAP_CALLS
+            );
+            if (winnersThisRound.length > 0 && !kazenaKeepPlaying) {
                 const lockedAtClose = winnersThisRound.filter((w) => gameEngine.isLockedHumanWinner(w));
                 let hasBlockedWinner = false;
                 let isEarlyWin = (calledNumbers.length < 14); // 👈 ድንገት ከ 14 ጥሪ በፊት የዘጋ ሰው ካለ ቼክ ያደርጋል

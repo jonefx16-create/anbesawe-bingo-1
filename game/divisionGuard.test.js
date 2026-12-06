@@ -1055,6 +1055,33 @@ test('casino 1 toggle mixes reals with bots and spaces bot solos only while on',
     assert.ok(!beforeFunding.includes('kazenaRotationState ='));
     assert.ok(server.includes('if (kazenaFunding && roundKazenaShape && roundKazenaShape.active)'));
     assert.ok(server.includes('soloBotChance = (roundKazenaShape.winners === 1 && roundKazenaShape.botSeats === 1) ? 1 : 0'));
+    assert.ok(server.includes('priorBingoStopsDraw(priorAllowed, priorWinners, kazenaCardOpen)'));
+    assert.ok(server.includes('kazenaRoundStillOpen'));
+});
+
+test('kazena 1 on leaves the user card open so a bot can match, and off locks it', () => {
+    const user = { player: { isBot: false, phone: 'real' }, ticket: { id: 12 }, authenticClose: true };
+    const bot = { player: { isBot: true, phone: 'bot' }, ticket: { id: 40 }, authenticClose: true };
+    const mix = { active: true, realSeats: 4, botSeats: 2 };
+    const solo = { active: true, realSeats: 0, botSeats: 1, pattern: 'solo-bot' };
+
+    assert.strictEqual(engine.priorBingoStopsDraw([user], [user], false), true);
+    assert.strictEqual(engine.priorBingoStopsDraw([], [user], false), true);
+    assert.strictEqual(engine.priorBingoStopsDraw([user], [user], true), false);
+    assert.strictEqual(engine.priorBingoStopsDraw([user, bot], [user, bot], true), true);
+
+    assert.strictEqual(engine.kazenaRoundStillOpen(null, [user], 16, 23), false);
+    assert.strictEqual(engine.kazenaRoundStillOpen({ active: false }, [user], 16, 23), false);
+    assert.strictEqual(engine.kazenaRoundStillOpen(mix, [user], 16, 23), true);
+    assert.strictEqual(engine.kazenaRoundStillOpen(mix, [user, bot], 16, 23), false);
+    assert.strictEqual(engine.kazenaRoundStillOpen(mix, [user], 23, 23), false);
+    assert.strictEqual(engine.kazenaRoundStillOpen({ active: true, realSeats: 1, botSeats: 0 }, [user], 16, 23), false);
+
+    assert.strictEqual(engine.kazenaBotSoloShape(solo), true);
+    assert.strictEqual(engine.kazenaBotSoloShape(mix), false);
+    assert.deepStrictEqual(engine.keepKazenaPayoutWinners([user, bot], solo).map((w) => w.player.phone), ['bot']);
+    assert.deepStrictEqual(engine.keepKazenaPayoutWinners([user, bot], mix).map((w) => w.player.phone), ['real', 'bot']);
+    assert.deepStrictEqual(engine.keepKazenaPayoutWinners([user], solo).map((w) => w.player.phone), ['real']);
 });
 
 console.log('\n' + passed + ' division guards passed');

@@ -420,6 +420,37 @@ function applyKazenaWinnerShape(winners, roster, shape) {
     return list.slice(0, KAZENA_MAX_WINNERS);
 }
 
+function kazenaBotSoloShape(shape) {
+    return !!(shape && shape.active === true && (Number(shape.realSeats) || 0) <= 0 && (Number(shape.botSeats) || 0) > 0);
+}
+
+/**
+ * Kazena 1 on, and the planned round still needs a bot: keep drawing.
+ * The user's completed card does not end the round, so a bot can match
+ * the same game and take its share. The hard cap still closes the round.
+ * Kazena 1 off (no active shape) never holds the round open.
+ */
+function kazenaRoundStillOpen(shape, winners, calledCount, hardCap) {
+    if (!shape || shape.active !== true) return false;
+    const cap = hardCap == null ? 23 : Number(hardCap);
+    if ((Number(calledCount) || 0) >= cap) return false;
+    if ((Number(shape.botSeats) || 0) <= 0) return false;
+    const botWins = (winners || []).filter((w) => w && w.player && w.player.isBot).length;
+    return botWins <= 0;
+}
+
+/**
+ * A Kazena bot-solo round pays the bot. The user's card was left unlocked
+ * so that bot could finish; once a bot is seated, the user is not paid.
+ * A mix round keeps every winner already on the list.
+ */
+function keepKazenaPayoutWinners(winners, shape) {
+    const list = (winners || []).slice();
+    if (!kazenaBotSoloShape(shape)) return list;
+    const bots = list.filter((w) => w && w.player && w.player.isBot);
+    return bots.length ? bots : list;
+}
+
 module.exports = {
     planDepositVaultTransfer: planDepositVaultTransfer,
     applyDepositVaultSplit: applyDepositVaultSplit,
@@ -427,6 +458,9 @@ module.exports = {
     planKazenaWinnerShape: planKazenaWinnerShape,
     planKazenaRealDeduction: planKazenaRealDeduction,
     applyKazenaWinnerShape: applyKazenaWinnerShape,
+    kazenaBotSoloShape: kazenaBotSoloShape,
+    kazenaRoundStillOpen: kazenaRoundStillOpen,
+    keepKazenaPayoutWinners: keepKazenaPayoutWinners,
     KAZENA_MAX_WINNERS: KAZENA_MAX_WINNERS,
     KAZENA_SOLO_CHANCE: KAZENA_SOLO_CHANCE,
     KAZENA_REAL_FAVOR_SEATS: KAZENA_REAL_FAVOR_SEATS,
