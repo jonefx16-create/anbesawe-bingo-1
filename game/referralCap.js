@@ -1,17 +1,19 @@
 'use strict';
 
-const MAX_SIGNUPS_PER_LINK_PER_DAY = 5;
+// Normal invite links used to stop after 5 signups on the same Ethiopia day.
+// That cap is gone: every new signup through the normal link is allowed.
+const MAX_SIGNUPS_PER_LINK_PER_DAY = Infinity;
 const REFERRAL_LIMIT_MESSAGE = 'Daily referral invite limit reached for this link';
 
 /**
- * A single invite link may create at most 5 accounts per calendar day.
- * `successfulToday` is the number of registrations already completed for
- * that link inside the current day window.
+ * `successfulToday` is how many registrations this link already completed
+ * inside the current day window. The normal link no longer has a daily cap.
+ * Pass a finite `max` only when a caller still wants a ceiling.
  */
 function referralSignupDecision(successfulToday, max) {
-    const cap = max == null ? MAX_SIGNUPS_PER_LINK_PER_DAY : Number(max);
     const count = Math.max(0, Number(successfulToday) || 0);
-    if (count >= cap) {
+    const cap = max == null || !Number.isFinite(Number(max)) ? Infinity : Number(max);
+    if (Number.isFinite(cap) && count >= cap) {
         return {
             allowed: false,
             message: REFERRAL_LIMIT_MESSAGE,

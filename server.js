@@ -926,8 +926,8 @@ async function rollbackReferrerReward(referrerId, bonusApplied, now, countInvite
 }
 
 /**
- * Resolve an invite code and reserve a daily signup slot.
- * Returns { ok:false, limited:true } when this link already has 5 signups today.
+ * Resolve an invite code. Normal links and promoter links both accept
+ * every signup. The old 5-person daily cap on the normal link is not applied.
  */
 async function claimInviteLink(cleanRefCode, phone, isPromoLink) {
     if (!cleanRefCode || cleanRefCode === phone) {
@@ -940,16 +940,6 @@ async function claimInviteLink(cleanRefCode, phone, isPromoLink) {
     
     const promo = !!(isPromoLink && refUser.isPromoter);
     const bonusApplied = !promo;
-
-    // 🔥 ዋናው ማስተካከያ: ፕሮሞ ሊንክ (Promoter) ከሆነ የቀን ገደብ (5 ሰው) አይመለከተውም! (ይዘለዋል)
-    // ኖርማል ሊንክ ከሆነ ግን በቀን 5 ገደብ ይኖረዋል
-    if (!promo) {
-        const slot = await reserveReferralSignup(refUser);
-        if (!slot.ok) {
-            return { ok: false, limited: true, message: slot.message || gameEngine.REFERRAL_LIMIT_MESSAGE || 'Daily referral invite limit reached for this link' };
-        }
-    }
-
     const countInvite = !promo;
     await applyReferrerReward(refUser._id, bonusApplied, countInvite);
     
