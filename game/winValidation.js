@@ -676,6 +676,19 @@ function isLockedHumanWinner(winner) {
 }
 
 /**
+ * A bingo already on the called list stops the next ball.
+ * Kazena 1 off: an allowed winner, or a locked human card, stops the draw.
+ * Kazena 1 on: the player's card stays open. Only a bot that has already
+ * matched stops the draw, so the bot can still play the round and take a share.
+ */
+function priorBingoStopsDraw(priorAllowed, priorWinners, kazenaOpen) {
+    if (kazenaOpen === true) {
+        return (priorWinners || []).some((w) => w && w.player && w.player.isBot);
+    }
+    return (priorAllowed || []).length > 0 || (priorWinners || []).some((w) => isLockedHumanWinner(w));
+}
+
+/**
  * A human who already closed a real bingo stays in the paid list.
  * Eligibility filters may run first; they cannot remove that closer.
  */
@@ -2542,6 +2555,7 @@ module.exports = {
     capWinnerList,
     absorbMissedRealWinners,
     isLockedHumanWinner,
+    priorBingoStopsDraw,
     restoreLockedHumanWinners,
     isRestrictedFromWinning,
     excludeRestrictedWinners,
