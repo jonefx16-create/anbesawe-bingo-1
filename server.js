@@ -966,23 +966,11 @@ async function claimInviteLink(cleanRefCode, phone, isPromoLink) {
 const WELCOME_PHOTO_URL = path.join(__dirname, 'public', 'anbasaw-bingo-house.jpg');
 
 function getTxRef(text) {
-    if (!text || typeof text !== 'string') return null;
-    let msg = text.toUpperCase().replace(/\n/g, ' ');
-    let ftMatch = msg.match(/\b(FT[0-9A-Z]{5,15})\b/);
-    if (ftMatch) return ftMatch[1];
-    let matches = msg.match(/\b(?![A-Z]+\b)(?!\d+\b)[A-Z0-9]{6,15}\b/g);
-    if (matches && matches.length > 0) return matches[0];
-    let exact = msg.replace(/\s+/g, '');
-    if (exact.length >= 6 && exact.length <= 15 && !/^\d+$/.test(exact)) return exact;
-    return null;
+    return gameEngine.getTxRef(text);
 }
 
 function getBankAmount(text) {
-    if (!text || typeof text !== 'string') return 0;
-    let msg = text.toUpperCase().replace(/\n/g, ' ');
-    let amtMatch = msg.match(/(?:ETB|BIRR|BR|ብር)\s*([\d,]+(?:\.\d+)?)/i) || msg.match(/([\d,]+(?:\.\d+)?)\s*(?:ETB|BIRR|BR|ብር)/i);
-    if (amtMatch) return parseFloat(amtMatch[1].replace(/,/g, ''));
-    return 0;
+    return gameEngine.getBankAmount(text);
 }
 
 async function isSmsAlreadyUsed(userInputSms) {

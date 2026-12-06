@@ -155,7 +155,13 @@ function createHandler(options) {
             const message = extractForwardedSms(req.query, req.body);
             if (!message) return res.json({ success: false, msg: 'Empty message' });
 
-            if (!isReceiving(message) || isSending(message)) {
+            // The phone app treats HTTP 200 as a successful forward. A credit that
+            // only says ተቀብለዋል / ገቢ, or that also contains "transfer", used to
+            // stop here, so the admin list never received it.
+            if (!isReceiving(message)) {
+                return res.json({ success: false, msg: 'Not a receiving message' });
+            }
+            if (isSending(message) && !/received|credited|ገቢ|ተቀብለ/i.test(message)) {
                 return res.json({ success: false, msg: 'Not a receiving message' });
             }
 
