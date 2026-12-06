@@ -689,19 +689,14 @@ test('prize pool stays 8 ETB per seated card through 550 and 600', () => {
     assert.ok(!opsPreview.includes('adminProfitPercent'));
 });
 
-test('referral invite link allows 5 signups per day and rejects the 6th', () => {
-    assert.strictEqual(engine.MAX_SIGNUPS_PER_LINK_PER_DAY, 5);
-    for (let n = 0; n < 5; n++) {
+test('normal invite link does not stop after 5 signups in a day', () => {
+    assert.strictEqual(Number.isFinite(engine.MAX_SIGNUPS_PER_LINK_PER_DAY), false);
+    for (let n = 0; n <= 12; n++) {
         const decision = engine.referralSignupDecision(n);
         assert.strictEqual(decision.allowed, true, 'signup ' + (n + 1) + ' must be allowed');
         assert.strictEqual(decision.nextCount, n + 1);
+        assert.strictEqual(decision.message, '');
     }
-    const blocked = engine.referralSignupDecision(5);
-    assert.strictEqual(blocked.allowed, false);
-    assert.strictEqual(blocked.message, 'Daily referral invite limit reached for this link');
-    const over = engine.referralSignupDecision(6);
-    assert.strictEqual(over.allowed, false);
-    assert.strictEqual(over.message, engine.REFERRAL_LIMIT_MESSAGE);
 });
 
 test('winner payout ledger pays 100% with no deduction for humans or bots', () => {
@@ -2003,8 +1998,10 @@ test('purchase and referral rules are hardcoded in the backend handlers', () => 
     const bots = src.slice(src.indexOf('let buyNow = queueItem.tixCount'), src.indexOf('if(didInject)'));
     assert.ok(bots.includes('bookCardPurchase'), 'bot purchases must use the same hardcoded split');
     assert.ok(bots.includes('purchase.totalNet'));
-    assert.ok(src.includes('reserveReferralSignup'));
-    assert.ok(src.includes('Daily referral invite limit reached for this link'));
+    const inviteFn = src.slice(src.indexOf('async function claimInviteLink'), src.indexOf('const WELCOME_PHOTO_URL'));
+    assert.ok(inviteFn.includes('applyReferrerReward'), 'a normal invite still pays the invite bonus');
+    assert.ok(!inviteFn.includes('reserveReferralSignup'), 'a normal invite link must not take a daily slot');
+    assert.ok(!inviteFn.includes('limited: true'), 'a normal invite link must not reject the next signup');
     assert.ok(src.includes('claimInviteLink'));
 });
 
