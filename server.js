@@ -5161,19 +5161,30 @@ async function declareWinners(winners, winCtx) {
     // Every step that can bring a human back goes through this gate. It adds
     // bots until each human's cash share fits one vault, and withholds the
     // human (closing on a bot) when even a five-way share does not fit.
-    // Kazena 1 spread mode pays real credits capped at its own balance, so it
-    // only needs the blocked check, not the bot top-up.
-    const spreadMode = GLOBAL_SETTINGS.vaultOneSpreadEnabled === true && (Number(GLOBAL_SETTINGS.virtualPrizePool) || 0) > 0;
+    // Kazena 1 spread mode pays real winners out of Kazena 1 alone, so a
+    // spread round is kept only while Kazena 1 holds the whole cash share;
+    // otherwise the round is paid by the normal capacity rules.
+    const spreadRound = GLOBAL_SETTINGS.vaultOneSpreadEnabled === true
+        && (Number(GLOBAL_SETTINGS.virtualPrizePool) || 0) > 0
+        && !!(roundKazenaShape && roundKazenaShape.active);
+    let spreadDeclined = false;
     const withholdHumans = (list) => {
         syncPrizePoolFromSeats();
         const pot = Number((totalPrizePool + (Number(jackpotBoostAmount) || 0)).toFixed(2));
         if (gameEngine.humanPayoutBlocked(GLOBAL_SETTINGS, pot)) {
+            // The spread shape seats real players from the roster, so it must
+            // not run on a blocked round or it would bring the humans back.
+            spreadDeclined = true;
             return gameEngine.withholdHumanWinners(list, {
                 payoutBlocked: true,
                 injectBot: (next) => claimAnyBot(settlementBots(), settlementSeenCards(next), next)
             }).winners;
         }
-        if (spreadMode) return list;
+        if (spreadRound) {
+            const shaped = gameEngine.applyKazenaWinnerShape(list, Object.values(lockedRoster || activePlayers), roundKazenaShape);
+            spreadDeclined = !gameEngine.payoutCovered(shaped, { balances: GLOBAL_SETTINGS, pot, spread: true }).ok;
+            if (!spreadDeclined) return list;
+        }
         return gameEngine.enforceVaultCapacity(list, {
             balances: GLOBAL_SETTINGS,
             pot,
@@ -5267,7 +5278,7 @@ async function declareWinners(winners, winCtx) {
         botWinController.recordCompletedGame(winners);
     }
 
-    const kazenaFunding = GLOBAL_SETTINGS.vaultOneSpreadEnabled === true && (Number(GLOBAL_SETTINGS.virtualPrizePool) || 0) > 0;
+    const kazenaFunding = GLOBAL_SETTINGS.vaultOneSpreadEnabled === true && (Number(GLOBAL_SETTINGS.virtualPrizePool) || 0) > 0 && !spreadDeclined;
     if (kazenaFunding && roundKazenaShape && roundKazenaShape.active) {
         const roster = Object.values(lockedRoster || activePlayers);
         winners = gameEngine.applyKazenaWinnerShape(winners, roster, roundKazenaShape);
@@ -5279,6 +5290,22 @@ async function declareWinners(winners, winCtx) {
 
     syncPrizePoolFromSeats();
     let finalTotalPrize = Number((totalPrizePool + (Number(jackpotBoostAmount) || 0)).toFixed(2));
+    // Last line of defence: nothing below credits a human unless the vaults
+    // can pay the final list exactly as it stands.
+    const finalCover = gameEngine.payoutCovered(winners, {
+        balances: GLOBAL_SETTINGS,
+        pot: finalTotalPrize,
+        spread: kazenaFunding,
+        isDepositor: (w) => !!w.player.hasDeposited
+    });
+    if (!finalCover.ok) {
+        console.error('payout not covered at settlement, withholding humans', finalCover.cash, finalCover.vault);
+        winners = gameEngine.withholdHumanWinners(winners, {
+            payoutBlocked: true,
+            injectBot: (next) => claimAnyBot(settlementBots(), settlementSeenCards(next), next)
+        }).winners;
+        if (!winners.length) return;
+    }
     let splitPrize = Number((finalTotalPrize / winners.length).toFixed(2));
     
     let realMoneyInThisRound = 0;
@@ -5307,6 +5334,32 @@ async function declareWinners(winners, winCtx) {
         derash: finalTotalPrize
     });
     let realCreditCursor = 0;
+
+    // Reserve the vault money in memory before any await, so a concurrent
+    // deposit split or withdrawal cut cannot leave a credited human unfunded.
+    let reservedVault = null;
+    if (kazenaPlan.active) {
+        if (kazenaPlan.deducted > 0) GLOBAL_SETTINGS.virtualPrizePool = kazenaPlan.balance;
+    } else {
+        const plannedOut = Number((splitPrize * realSeatCount).toFixed(2));
+        if (plannedOut > 0) {
+            reservedVault = gameEngine.settleWinnerVault({
+                virtualPrizePool: GLOBAL_SETTINGS.virtualPrizePool,
+                vaultTwoBalance: GLOBAL_SETTINGS.vaultTwoBalance,
+                vaultThreeBalance: GLOBAL_SETTINGS.vaultThreeBalance
+            }, {
+                realMoneyOut: plannedOut,
+                isWinnerDepositor: winners.some((w) => !w.player.isBot && w.player.hasDeposited),
+                realWinnersCount: realSeatCount,
+                botWinnersCount: winners.length - realSeatCount,
+                totalWinners: winners.length
+            });
+            if (reservedVault.shortfall > 0) console.error('vault payout shortfall', reservedVault.charged, reservedVault.shortfall);
+            GLOBAL_SETTINGS.virtualPrizePool = reservedVault.balances.virtualPrizePool;
+            GLOBAL_SETTINGS.vaultTwoBalance = reservedVault.balances.vaultTwoBalance;
+            GLOBAL_SETTINGS.vaultThreeBalance = reservedVault.balances.vaultThreeBalance;
+        }
+    }
 
     for (let w of winners) {
         const kazenaPrize = kazenaPlan.active && !w.player.isBot
@@ -5367,40 +5420,24 @@ async function declareWinners(winners, winCtx) {
     let isWinnerDepositor = winners.some(w => !w.player.isBot && w.player.hasDeposited);
 
     if (kazenaPlan.active) {
-        const deducted = Math.min(Number(GLOBAL_SETTINGS.virtualPrizePool) || 0, kazenaCredited);
-        if (deducted > 0) {
-            const nextPool = Number((Number(GLOBAL_SETTINGS.virtualPrizePool || 0) - deducted).toFixed(2));
-            GLOBAL_SETTINGS.virtualPrizePool = nextPool;
+        const refund = Number((kazenaPlan.deducted - kazenaCredited).toFixed(2));
+        if (refund > 0) {
+            GLOBAL_SETTINGS.virtualPrizePool = Number(((Number(GLOBAL_SETTINGS.virtualPrizePool) || 0) + refund).toFixed(2));
+        }
+        if (kazenaPlan.deducted > 0) {
             try {
-                await SystemSettings.updateOne({}, { $set: { virtualPrizePool: nextPool } });
+                await SystemSettings.updateOne({}, { $set: { virtualPrizePool: GLOBAL_SETTINGS.virtualPrizePool } });
             } catch (err) {
                 console.error('kazena payout vault update failed', err && err.message);
             }
         }
-    } else if (realMoneyOut > 0) {
-        const settled = gameEngine.settleWinnerVault({
-            virtualPrizePool: GLOBAL_SETTINGS.virtualPrizePool,
-            vaultTwoBalance: GLOBAL_SETTINGS.vaultTwoBalance,
-            vaultThreeBalance: GLOBAL_SETTINGS.vaultThreeBalance
-        }, {
-            realMoneyOut,
-            isWinnerDepositor,
-            realWinnersCount,
-            botWinnersCount,
-            totalWinners
-        });
-        if (settled.shortfall > 0) console.error('vault payout shortfall', settled.charged, settled.shortfall);
-        GLOBAL_SETTINGS.virtualPrizePool = settled.balances.virtualPrizePool;
-        GLOBAL_SETTINGS.vaultTwoBalance = settled.balances.vaultTwoBalance;
-        GLOBAL_SETTINGS.vaultThreeBalance = settled.balances.vaultThreeBalance;
-        if (settled.charged) {
-            const vaultPatch = {};
-            vaultPatch[settled.charged] = settled.balances[settled.charged];
-            try {
-                await SystemSettings.updateOne({}, { $set: vaultPatch });
-            } catch (err) {
-                console.error('vault update failed after payout', err && err.message);
-            }
+    } else if (reservedVault && reservedVault.charged) {
+        const vaultPatch = {};
+        vaultPatch[reservedVault.charged] = GLOBAL_SETTINGS[reservedVault.charged];
+        try {
+            await SystemSettings.updateOne({}, { $set: vaultPatch });
+        } catch (err) {
+            console.error('vault update failed after payout', err && err.message);
         }
     }
 

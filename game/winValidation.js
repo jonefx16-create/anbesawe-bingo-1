@@ -663,6 +663,29 @@ function enforceVaultCapacity(winners, ctx) {
 }
 
 /**
+ * Last check before anyone is credited: can the vaults pay every human on the
+ * final list exactly as it stands, with no more bots added? Normal rounds use
+ * the same capacity plan as enforceVaultCapacity. In Kazena 1 spread mode
+ * (ctx.spread) real winners are paid out of Kazena 1 alone, so Kazena 1 must
+ * hold the whole cash share.
+ */
+function payoutCovered(winners, ctx) {
+    ctx = ctx || {};
+    const list = (winners || []).filter(Boolean);
+    const humans = list.filter((w) => w.player && !w.player.isBot);
+    const bots = list.length - humans.length;
+    if (!humans.length) return { ok: true, cash: 0, vault: null };
+    const pot = Number(ctx.pot) || 0;
+    if (ctx.spread) {
+        const cash = Number((computeEvenSplit(pot, list.length) * humans.length).toFixed(2));
+        return { ok: vaultBalance(ctx.balances, 'virtualPrizePool') >= cash - 1e-9, cash, vault: 'virtualPrizePool' };
+    }
+    const isDepositor = typeof ctx.isDepositor === 'function' ? ctx.isDepositor : (w) => !!(w.player && w.player.hasDeposited);
+    const plan = planHumanPayout({ balances: ctx.balances, pot, humans: humans.length, bots, depositor: humans.some((w) => isDepositor(w)) });
+    return { ok: plan.ok && plan.botsToAdd === 0, cash: plan.cash, vault: plan.vault, plan };
+}
+
+/**
  * Charges the human cash to one vault that can cover it, chosen by
  * payoutVaultOrder. A vault never goes below zero: when none covers the
  * amount (capacity checks run first, so this is a race with a balance edit),
@@ -2734,6 +2757,7 @@ module.exports = {
     planHumanPayout,
     humanPayoutBlocked,
     enforceVaultCapacity,
+    payoutCovered,
     PAYOUT_MAX_WINNERS,
     capWinnerList,
     absorbMissedRealWinners,
