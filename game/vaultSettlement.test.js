@@ -135,6 +135,160 @@ test('with empty vaults a bot-only settlement debits nothing from any vault', ()
     assert.deepStrictEqual(settled.balances, balances);
 });
 
+
+function mulberry32(seed) {
+    let a = seed >>> 0;
+    return function () {
+        a |= 0;
+        a = (a + 0x6D2B79F5) | 0;
+        let t = Math.imul(a ^ (a >>> 15), 1 | a);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+}
+
+function shuffled(list, rng) {
+    const arr = list.slice();
+    for (let i = arr.length - 1; i > 0; i--) {
+        const j = Math.floor(rng() * (i + 1));
+        const tmp = arr[i];
+        arr[i] = arr[j];
+        arr[j] = tmp;
+    }
+    return arr;
+}
+
+function seat(phone, id, isBot, mix, extra) {
+    return Object.assign({ phone, name: phone, isBot, ticketsData: [{ id, grid: engine.generateFixedCard(id, mix) }] }, extra || {});
+}
+
+function finishes(player, called) {
+    return (player.ticketsData || []).some((t) => engine.checkBingo(t.grid, called) || engine.checkFourCorners(t.grid, called));
+}
+
+function finishers(players, called, pool) {
+    return pool.filter((n) => {
+        const next = called.concat([n]);
+        return players.some((p) => finishes(p, next));
+    });
+}
+
+// Mirrors the server tick while the Kazena vaults are empty: every human is
+// blocked, nobody is targeted, the picker runs, then the final ball guard.
+// hostile replaces the picker's choice with a human-finishing ball whenever
+// one exists, to stand in for its emergency fallbacks.
+function simulateEmptyVaultRound(seed, hostile) {
+    const rng = mulberry32(seed);
+    const mix = 2000 + seed;
+    const humans = [
+        seat('h1-' + seed, 11 + (seed % 40), false, mix, { hasDeposited: true }),
+        seat('h2-' + seed, 130 + (seed % 40), false, mix, { hasDeposited: true }),
+        seat('h3-' + seed, 260 + (seed % 40), false, mix, { hasDeposited: false })
+    ];
+    const bots = [0, 1, 2].map((i) => seat('bot-' + seed + '-' + i, 400 + i * 37 + (seed % 20), true, mix));
+    const all = humans.concat(bots);
+    const lineIndex = engine.buildRoundLineIndex(all);
+    engine.primeDrawLookup(lineIndex, all);
+    let pool = shuffled(Array.from({ length: 75 }, (_, i) => i + 1), rng);
+    const called = [];
+    const finishCall = 14 + Math.floor(rng() * 10);
+    let swaps = 0;
+    for (let turn = 1; turn <= 75; turn++) {
+        const humanHits = finishers(humans, called, pool);
+        const botHits = finishers(bots, called, pool);
+        lineIndex.syncCalled(called);
+        const choice = engine.chooseDrawnBall({
+            currentTurn: turn,
+            finishCall,
+            forceWinner: 'bots',
+            botCount: 0,
+            called,
+            pool,
+            targetPlayers: [],
+            botPlayers: bots,
+            others: humans,
+            completing: finishers(all, called, pool),
+            botCompleting: botHits,
+            userCompleting: [],
+            fourCorner: [],
+            blockedCompleting: humanHits,
+            lineIndex,
+            rng,
+            fullPrize: 100,
+            depositor: false,
+            vaultTwo: 0,
+            virtualPool: 0
+        });
+        let num = choice && choice.num != null ? choice.num : pool[0];
+        if (hostile && humanHits.length) num = humanHits[Math.floor(rng() * humanHits.length)];
+        const steered = engine.steerAwayFromHumanCompletion(num, {
+            vaultsEmpty: true,
+            pool,
+            botCompleting: botHits,
+            mustClose: turn >= engine.HARD_CAP_CALLS,
+            completesHuman: (n) => humans.some((p) => finishes(p, called.concat([n]))),
+            rng
+        });
+        if (steered.swapped) swaps += 1;
+        num = steered.num;
+        pool = pool.filter((n) => n !== num);
+        called.push(num);
+        lineIndex.noteCalled(num);
+        const humanWon = humans.some((p) => finishes(p, called));
+        const botWon = bots.some((p) => finishes(p, called));
+        if (humanWon) return { humanWon: true, botWon, calls: called.length, swaps };
+        if (botWon) return { humanWon: false, botWon: true, calls: called.length, swaps };
+    }
+    return { humanWon: false, botWon: false, calls: called.length, swaps };
+}
+
+test('empty vaults: across 80 seeded rounds no real card finishes and a bot closes inside the call cap', () => {
+    for (let seed = 1; seed <= 80; seed++) {
+        const round = simulateEmptyVaultRound(seed, false);
+        assert.strictEqual(round.humanWon, false, 'seed ' + seed + ' finished a real card on call ' + round.calls);
+        assert.strictEqual(round.botWon, true, 'seed ' + seed + ' never closed on a bot');
+        assert.ok(round.calls >= engine.FINISH_CALL_MIN && round.calls <= engine.HARD_CAP_CALLS, 'seed ' + seed + ' closed on call ' + round.calls);
+    }
+});
+
+test('empty vaults: even when the picker hands back a finishing ball every time, the guard keeps real cards open', () => {
+    let swapsSeen = 0;
+    for (let seed = 1; seed <= 80; seed++) {
+        const round = simulateEmptyVaultRound(seed, true);
+        assert.strictEqual(round.humanWon, false, 'seed ' + seed + ' finished a real card on call ' + round.calls + ' despite the guard');
+        swapsSeen += round.swaps;
+    }
+    assert.ok(swapsSeen > 0, 'the hostile picker must have forced at least one swap');
+});
+
+test('steerAwayFromHumanCompletion leaves a safe ball and a funded round alone', () => {
+    const completesHuman = (n) => n === 7;
+    const base = { pool: [7, 8, 9], completesHuman };
+    assert.deepStrictEqual(engine.steerAwayFromHumanCompletion(8, Object.assign({ vaultsEmpty: true }, base)), { num: 8, swapped: false, unavoidable: false });
+    assert.deepStrictEqual(engine.steerAwayFromHumanCompletion(7, Object.assign({ vaultsEmpty: false }, base)), { num: 7, swapped: false, unavoidable: false });
+    assert.deepStrictEqual(engine.steerAwayFromHumanCompletion(7, base), { num: 7, swapped: false, unavoidable: false });
+    assert.strictEqual(engine.steerAwayFromHumanCompletion(null, Object.assign({ vaultsEmpty: true }, base)).swapped, false);
+});
+
+test('steerAwayFromHumanCompletion swaps a finishing ball and picks the right kind of replacement', () => {
+    const completesHuman = (n) => n === 7 || n === 8;
+    const ctx = { vaultsEmpty: true, pool: [7, 8, 9, 10], completesHuman, botCompleting: [10], rng: () => 0.3 };
+    const early = engine.steerAwayFromHumanCompletion(7, ctx);
+    assert.strictEqual(early.swapped, true);
+    assert.strictEqual(early.num, 9, 'a neutral ball is preferred before the call cap');
+    const capped = engine.steerAwayFromHumanCompletion(7, Object.assign({ mustClose: true }, ctx));
+    assert.strictEqual(capped.num, 10, 'a bot-finishing ball is preferred at the call cap');
+    for (let i = 0; i < 20; i++) {
+        const out = engine.steerAwayFromHumanCompletion(7, Object.assign({}, ctx, { rng: Math.random }));
+        assert.ok(!completesHuman(out.num), 'the replacement never finishes a real card');
+    }
+});
+
+test('steerAwayFromHumanCompletion reports when every remaining ball finishes a real card', () => {
+    const out = engine.steerAwayFromHumanCompletion(7, { vaultsEmpty: true, pool: [7, 8], completesHuman: () => true });
+    assert.deepStrictEqual(out, { num: 7, swapped: false, unavoidable: true });
+});
+
 test('the round loop and declareWinners both route human winners through the vault gate', () => {
     assert.ok(server.includes('vaultsEmpty: gameEngine.vaultsAreEmpty(GLOBAL_SETTINGS)'), 'eligCtx carries the live balances');
 
@@ -163,6 +317,18 @@ test('the round loop and declareWinners both route human winners through the vau
     assert.ok(tickBlock.includes('if (!winnersThisRound.length) return;'));
     const restoreInTick = tickBlock.indexOf('restoreLockedHumanWinners');
     assert.ok(restoreInTick === -1 || tickBlock.indexOf('} else {') < restoreInTick, 'the locked-closer restore only runs when the vaults are funded');
+});
+
+test('the ball guard sits after every picker fallback and before the ball is called', () => {
+    const swapAt = server.indexOf('steerAwayFromHumanCompletion(numToCall');
+    const safetyAt = server.indexOf('a ball that completes a 5-line is never swapped out');
+    const pushAt = server.indexOf('calledNumbers.push(numToCall)');
+    assert.ok(safetyAt !== -1 && swapAt > safetyAt, 'it runs after the safe-pool fallback');
+    assert.ok(pushAt > swapAt, 'it runs before the ball is called');
+    const block = server.slice(server.lastIndexOf('if (!ballAlreadyCalled && eligCtx.vaultsEmpty)', swapAt), pushAt);
+    assert.ok(block.includes('winForBlocked') && block.includes('winForEligibleReal') && block.includes('winForDepositor') && block.includes('restrictedHits.fourCorner'));
+    assert.ok(block.includes('collectSameBallWinners'), 'it also asks the same check settlement uses');
+    assert.ok(block.includes('if (steered.swapped) numToCall = steered.num'));
 });
 
 console.log('\n' + passed + ' tests passed');

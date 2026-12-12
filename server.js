@@ -5953,6 +5953,27 @@ setInterval(() => {
                 numToCall = safePool.length > 0 ? safePool[0] : currentDrawSequence.filter(n => !restrictedHits.fourCorner.includes(n))[0] || currentDrawSequence[0];
             }
 
+            if (!ballAlreadyCalled && eligCtx.vaultsEmpty) {
+                // Kazena 1, 2, and 3 are empty: no ball may finish a real
+                // player's card, so none can reach settlement as a win.
+                const humanFinishing = new Set(winForBlocked.concat(winForEligibleReal, winForDepositor, restrictedHits.fourCorner).map((n) => Number(n)));
+                const steered = gameEngine.steerAwayFromHumanCompletion(numToCall, {
+                    vaultsEmpty: true,
+                    pool: currentDrawSequence,
+                    botCompleting: winForBots,
+                    mustClose: currentTurn >= gameEngine.HARD_CAP_CALLS,
+                    completesHuman: (n) => humanFinishing.has(Number(n)) || gameEngine.collectSameBallWinners(
+                        activePlayers,
+                        roundEntriesForTick,
+                        calledNumbers.concat([Number(n)]),
+                        sameBallGrid
+                    ).some((w) => w && w.player && !w.player.isBot),
+                    rng: Math.random
+                });
+                if (steered.swapped) numToCall = steered.num;
+                else if (steered.unavoidable) console.warn('empty vaults: every remaining ball finishes a real card, settlement gate will withhold it');
+            }
+
             if (!ballAlreadyCalled) {
                 currentDrawSequence = currentDrawSequence.filter(n => n !== numToCall);
                 calledNumbers.push(numToCall);

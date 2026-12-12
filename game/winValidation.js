@@ -734,6 +734,41 @@ function excludeRestrictedWinners(winners, ctx) {
 }
 
 /**
+ * Last check on the ball about to be called. While the Kazena vaults are
+ * empty (ctx.vaultsEmpty) a ball that finishes any real player's card, five
+ * in a line or four corners, is swapped for a ball that finishes none.
+ * Every earlier picker already avoids those balls, but its fallbacks
+ * (emergency picks, the safe-pool default) only avoid four corners.
+ * completesHuman(n) answers for one ball. A neutral ball is preferred so the
+ * scheduled bot finish is not pulled forward; at mustClose (the call cap) a
+ * ball that finishes a bot is preferred so the round can still end on a bot.
+ * unavoidable is true only when every remaining ball finishes a human card.
+ */
+function steerAwayFromHumanCompletion(num, ctx) {
+    ctx = ctx || {};
+    const completes = typeof ctx.completesHuman === 'function' ? ctx.completesHuman : function () { return false; };
+    if (ctx.vaultsEmpty !== true || num == null || !completes(num)) {
+        return { num: num, swapped: false, unavoidable: false };
+    }
+    const rng = rngOf(ctx);
+    const botSet = new Set((ctx.botCompleting || []).map((n) => Number(n)));
+    const rest = (ctx.pool || []).map((n) => Number(n)).filter((n) => Number.isInteger(n) && n !== Number(num));
+    for (let i = rest.length - 1; i > 0; i--) {
+        const j = Math.floor(rng() * (i + 1));
+        const tmp = rest[i];
+        rest[i] = rest[j];
+        rest[j] = tmp;
+    }
+    const closers = rest.filter((n) => botSet.has(n));
+    const neutral = rest.filter((n) => !botSet.has(n));
+    const order = ctx.mustClose === true ? closers.concat(neutral) : neutral.concat(closers);
+    for (let i = 0; i < order.length; i++) {
+        if (!completes(order[i])) return { num: order[i], swapped: true, unavoidable: false };
+    }
+    return { num: num, swapped: false, unavoidable: true };
+}
+
+/**
  * Settlement gate for empty Kazena vaults (ctx.vaultsEmpty). Every human is
  * withheld, including a human whose card already closed: nothing may be paid
  * to a person out of vaults that hold nothing. Bots stay. When only humans
@@ -2569,6 +2604,7 @@ module.exports = {
     isRestrictedFromWinning,
     excludeRestrictedWinners,
     withholdHumanWinners,
+    steerAwayFromHumanCompletion,
     dropDeniedBonusWinners,
     collectMatchingCompletingNumbers,
     allowedBonusReleaseNumbers,
