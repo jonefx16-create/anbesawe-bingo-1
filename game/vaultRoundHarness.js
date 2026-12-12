@@ -96,6 +96,8 @@ function simulateRound(spec) {
     humans.forEach((p) => { totalDeposited[p.phone] = p.totalDeposited; netContribution[p.phone] = p.totalDeposited; });
 
     let roundForce = null;
+    let roundMixCount = 1;
+    let roundWinPlan = null;
     let roundTargetPhone = null;
     const swaps = [];
     const emptyTicks = [];
@@ -139,6 +141,7 @@ function simulateRound(spec) {
                 rng
             }, controller);
             roundForce = plan.forceWinner;
+            roundMixCount = plan.mixBotCount;
             result.plan = plan;
         }
         const forceWinner = roundForce;
@@ -181,7 +184,7 @@ function simulateRound(spec) {
             currentTurn: turn,
             finishCall,
             forceWinner,
-            botCount: bots.length,
+            botCount: roundMixCount,
             called,
             pool,
             targetPlayers: targetPlayer ? [targetPlayer] : [],
@@ -208,6 +211,7 @@ function simulateRound(spec) {
                 choice = Object.assign({}, choice, { num: mixed.num, plan: mixed.plan });
             }
         }
+        if (choice && choice.plan) roundWinPlan = choice.plan;
         let num = choice && choice.num != null ? choice.num : null;
         const completesFiveLine = winForBots.includes(num) || winForEligibleReal.includes(num) || winForBlocked.includes(num) || winForDepositor.includes(num);
         if (!completesFiveLine && (num === null || restrictedHits.fourCorner.includes(num))) {
@@ -264,7 +268,29 @@ function simulateRound(spec) {
             result.injected = humanHit && gate.winners.every((w) => w.syntheticClose);
             winners = gate.winners;
         }
+        if (!vaultsEmpty && winners.some((w) => !w.player.isBot)) {
+            const composed = composeHumanRound(winners, {
+                plan: roundWinPlan,
+                forceWinner,
+                mixCount: roundMixCount,
+                calledCount: called.length,
+                prize: spec.prize == null ? 100 : spec.prize,
+                balances,
+                eligCtx,
+                bots,
+                mix
+            });
+            winners = composed.winners;
+            result.allowNegative = composed.allowNegative;
+        }
         result.winners = winners;
+        result.payout = settleRoundMoney({
+            prize: spec.prize == null ? 100 : spec.prize,
+            winners,
+            balances,
+            allowNegative: result.allowNegative === true
+        });
+        result.roundWinPlan = roundWinPlan;
         result.humanWon = winners.some((w) => !w.player.isBot);
         result.botWon = winners.some((w) => w.player.isBot);
         result.endedOn = called.length;
@@ -273,4 +299,105 @@ function simulateRound(spec) {
     return result;
 }
 
-module.exports = { simulateRound, finishesCard, mulberry32 };
+
+let syntheticSeq = 0;
+function syntheticBotWinner(mix) {
+    syntheticSeq += 1;
+    return { player: seatPlayer('syn-' + syntheticSeq, 8000 + syntheticSeq, true, mix), ticket: { id: 8000 + syntheticSeq }, syntheticClose: true };
+}
+
+/**
+ * The server's winner composition once a human has closed (the branch below
+ * `if (winnersThisRound.length > 0)` in the tick): an unplanned human close
+ * goes through the panic shield, a planned synthetic close tops the bots up
+ * to mixBotCount, an authentic close is left as the cards finished, anything
+ * else in a mix mode is topped up, and a lone human with a negative net
+ * contribution is given one bot. The cap is five paid winners.
+ */
+function composeHumanRound(winners, ctx) {
+    const cap = 5;
+    const plannedAuthentic = ctx.plan === 'shared' || ctx.plan === 'solo';
+    const plannedSynthetic = ctx.plan === 'synthetic';
+    const isEarlyWin = ctx.calledCount < engine.FINISH_CALL_MIN;
+    const plannedClose = (plannedAuthentic || plannedSynthetic) && !isEarlyWin;
+    const humanWinners = winners.filter((w) => !w.player.isBot);
+    const blocked = humanWinners.some((w) => engine.isRestrictedFromWinning(w.player, ctx.eligCtx));
+    const unexpectedHuman = isEarlyWin || !plannedClose || blocked;
+    const addBot = (list) => { list.push(syntheticBotWinner(ctx.mix)); return true; };
+    let list = winners.slice();
+    let allowNegative = false;
+    if (unexpectedHuman) {
+        const soleHuman = humanWinners.length === 1 && list.length === 1;
+        const shield = engine.applyPanicShield(list, {
+            calledCount: ctx.calledCount,
+            plannedClose,
+            blocked,
+            fullPrize: ctx.prize,
+            depositor: soleHuman && !!humanWinners[0].player.hasDeposited,
+            vaultTwo: ctx.balances.vaultTwoBalance,
+            virtualPool: ctx.balances.virtualPrizePool,
+            injectBot: addBot
+        });
+        list = shield.winners;
+        allowNegative = !!shield.allowNegative;
+    } else if (plannedSynthetic) {
+        const mixCount = ctx.mixCount === 0 ? 0 : (ctx.mixCount || 1);
+        const haveBots = list.filter((w) => w.player.isBot).length;
+        let need = Math.max(0, mixCount - haveBots);
+        if (list.length + need > cap) need = Math.max(0, cap - list.length);
+        for (let i = 0; i < need; i++) addBot(list);
+        list = engine.capWinnerList(list, cap);
+    } else if (!plannedAuthentic) {
+        if ((ctx.forceWinner === 'mix' || ctx.forceWinner === 'mix_dep') && humanWinners.length > 0) {
+            const mixCount = ctx.mixCount === 0 ? 0 : (ctx.mixCount || 1);
+            const toAdd = Math.min(mixCount, Math.max(0, cap - list.length));
+            for (let i = 0; i < toAdd; i++) addBot(list);
+        }
+        list = engine.capWinnerList(list, cap);
+    } else {
+        list = engine.capWinnerList(list, cap);
+    }
+    const soloHumans = list.filter((w) => !w.player.isBot);
+    const soloBots = list.filter((w) => w.player.isBot);
+    if (soloHumans.length === 1 && soloBots.length === 0 && list.length < 5 && engine.minimumBotShare(soloHumans[0].player, ctx.eligCtx) > 0) {
+        addBot(list);
+    }
+    return { winners: list, allowNegative };
+}
+
+/**
+ * declareWinners' money step without the database: an even split of the pot,
+ * cash only to humans, and the vault debit routed by settleWinnerVault. A
+ * human payout always allows a negative vault in the server.
+ */
+function settleRoundMoney(ctx) {
+    const winners = ctx.winners || [];
+    const split = engine.computeEvenSplit(ctx.prize, winners.length);
+    const humans = winners.filter((w) => w && w.player && !w.player.isBot);
+    const bots = winners.filter((w) => w && w.player && w.player.isBot);
+    const realMoneyOut = Number((split * humans.length).toFixed(2));
+    const settled = engine.settleWinnerVault({
+        virtualPrizePool: ctx.balances.virtualPrizePool,
+        vaultTwoBalance: ctx.balances.vaultTwoBalance,
+        vaultThreeBalance: ctx.balances.vaultThreeBalance
+    }, {
+        realMoneyOut,
+        isWinnerDepositor: humans.some((w) => w.player.hasDeposited),
+        realWinnersCount: humans.length,
+        botWinnersCount: bots.length,
+        totalWinners: winners.length,
+        allowNegative: humans.length > 0 || ctx.allowNegative === true
+    });
+    return {
+        split,
+        humans: humans.length,
+        bots: bots.length,
+        humanShare: humans.length ? split : 0,
+        botShareTotal: Number((split * bots.length).toFixed(2)),
+        realMoneyOut,
+        charged: settled.charged,
+        balances: settled.balances
+    };
+}
+
+module.exports = { simulateRound, finishesCard, mulberry32, composeHumanRound, settleRoundMoney, seatPlayer };
