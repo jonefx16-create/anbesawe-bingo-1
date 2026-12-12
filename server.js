@@ -133,6 +133,7 @@ const User = mongoose.model('User', new mongoose.Schema({
 const { BotUser, initBotDatabase } = require('./bots/bot.model');
 const gameEngine = require('./game');
 const birrBalance = require('./game/birrBalance');
+const transferAmount = require('./game/transferAmount');
 const smsForwarderWebhook = require('./game/smsForwarderWebhook');
 const contactGuard = require('./contactGuard');
 initBotDatabase();
@@ -1295,10 +1296,14 @@ app.post('/api/request-tx', async (req, res) => {
         const phone = String(req.body.phone);
         const pass = String(req.body.pass || req.body.password || ""); 
         const type = String(req.body.type);
-        const amount = Number(req.body.amount);
         const method = String(req.body.method);
         const sms = String(req.body.sms);
         const destinationPhone = String(req.body.destinationPhone);
+
+        if (type !== 'withdraw' && type !== 'deposit') return res.json({ success: false, message: "❌ Invalid request type!" });
+        const parsedAmount = transferAmount.parseAmount(req.body.amount);
+        if (!parsedAmount.ok) return res.json({ success: false, message: "❌ እባክዎ ትክክለኛ የብር መጠን ያስገቡ! (Enter a valid amount)" });
+        const amount = parsedAmount.amount;
         
         const lockKey = `${phone}_${type}`;
         if (txLocks.has(lockKey)) {
@@ -1320,12 +1325,25 @@ app.post('/api/request-tx', async (req, res) => {
         }
 
         if(type === 'withdraw') {
-            if(amount < GLOBAL_SETTINGS.minWithdrawLimit) { txLocks.delete(lockKey); return res.json({success: false, message: `❌ ማውጣት የሚችሉት ቢያንስ ${GLOBAL_SETTINGS.minWithdrawLimit} ብር ነው!`}); }
-            if(user.mainBalance < amount) { txLocks.delete(lockKey); return res.json({success: false, message: "በቂ ብር የለም!"}); }
-            
-            user.mainBalance -= amount; await user.save();
-            await new Transaction({ phone, type, amount, method, smsText: `Transfer to: ${destinationPhone || phone}` }).save();
+            const witCheck = transferAmount.checkWithdraw(amount, user.mainBalance, GLOBAL_SETTINGS.minWithdrawLimit, 300000);
+            if(!witCheck.ok) {
+                txLocks.delete(lockKey);
+                if(witCheck.reason === 'below_min') return res.json({success: false, message: `❌ ማውጣት የሚችሉት ቢያንስ ${GLOBAL_SETTINGS.minWithdrawLimit} ብር ነው!`});
+                if(witCheck.reason === 'above_max') return res.json({success: false, message: "❌ መጠን ከ 300,000 ብር መብለጥ የለበትም!"});
+                return res.json({success: false, message: "በቂ ብር የለም!"});
+            }
+
+            // The $gte guard makes the balance check and the deduction one step, so a stale read cannot overdraw.
+            const debited = await User.findOneAndUpdate({ phone: phone, mainBalance: { $gte: amount } }, { $inc: { mainBalance: -amount } }, { new: true });
+            if(!debited) { txLocks.delete(lockKey); return res.json({success: false, message: "በቂ ብር የለም!"}); }
+            try {
+                await new Transaction({ phone, type, amount, method, smsText: `Transfer to: ${destinationPhone || phone}` }).save();
+            } catch (txErr) {
+                await User.updateOne({ phone: phone }, { $inc: { mainBalance: amount } });
+                throw txErr;
+            }
         } else {
+            if (!transferAmount.checkDeposit(amount, 50).ok) { txLocks.delete(lockKey); return res.json({ success: false, message: "❌ ዝቅተኛው መጠን 50 ብር ነው!" }); }
             let txRef = getTxRef(sms);
             if (!txRef) { txLocks.delete(lockKey); return res.json({ success: false, message: "❌ ትክክለኛ የባንክ ማረጋገጫ (TxRef) አልተገኘም!" }); }
             if (await isSmsAlreadyUsed(sms)) {
@@ -6870,7 +6888,9 @@ bot.on('message', async (msg) => {
     } 
     
     else if (state.step === 'awaiting_dep_amt') {
-        state.amount = parseFloat(text); if(isNaN(state.amount) || state.amount < 50) return bot.sendMessage(chatId, ln.invalid_amt(50), cancelKeyboard(ln));
+        const depCheck = transferAmount.checkDeposit(text, 50);
+        if(!depCheck.ok) return bot.sendMessage(chatId, ln.invalid_amt(50), cancelKeyboard(ln));
+        state.amount = depCheck.amount;
         bot.sendMessage(chatId, ln.enter_sms(state.amount), { parse_mode: "HTML", ...cancelKeyboard(ln) }); state.step = 'awaiting_dep_sms';
     } 
     else if (state.step === 'awaiting_dep_sms') {
@@ -6903,13 +6923,27 @@ bot.on('message', async (msg) => {
         bot.sendMessage(chatId, ln.enter_wit_amt(state.destinationPhone, GLOBAL_SETTINGS.minWithdrawLimit), { parse_mode: "HTML", ...cancelKeyboard(ln) }); state.step = 'awaiting_wit_amt';
     }
     else if (state.step === 'awaiting_wit_amt') {
-        state.amount = parseFloat(text); 
-        if(isNaN(state.amount) || state.amount < GLOBAL_SETTINGS.minWithdrawLimit) return bot.sendMessage(chatId, ln.invalid_amt(GLOBAL_SETTINGS.minWithdrawLimit), cancelKeyboard(ln));
-        if(user) {
-            if(user.mainBalance < state.amount) return bot.sendMessage(chatId, ln.insufficient, { ...getMainMenu(user) });
-            user.mainBalance -= state.amount; await user.save(); await new Transaction({ phone: user.phone, type: 'withdraw', amount: state.amount, method: state.method, smsText: `Transfer to: ${state.destinationPhone}` }).save();
-            bot.sendMessage(chatId, pushSystemNotice(user, 'withdrawal', ln.wit_success(state.amount, promoterDesk.escapeHtml(state.destinationPhone))), { parse_mode: "HTML", ...getMainMenu(user) });
+        if(!user) { state.step = 'idle'; botState[chatId] = state; return; }
+        const witCheck = transferAmount.checkWithdraw(text, user.mainBalance, GLOBAL_SETTINGS.minWithdrawLimit, 300000);
+        if(!witCheck.ok) {
+            if(witCheck.reason === 'no_balance' || witCheck.reason === 'insufficient') {
+                state.step = 'idle'; botState[chatId] = state;
+                return bot.sendMessage(chatId, ln.insufficient, { ...getMainMenu(user) });
+            }
+            return bot.sendMessage(chatId, ln.invalid_amt(GLOBAL_SETTINGS.minWithdrawLimit), cancelKeyboard(ln));
         }
+        state.amount = witCheck.amount;
+        // The $gte guard makes the check and the deduction one step, so two quick messages cannot overdraw.
+        const witUser = await User.findOneAndUpdate({ phone: user.phone, mainBalance: { $gte: state.amount } }, { $inc: { mainBalance: -state.amount } }, { new: true });
+        if(!witUser) { state.step = 'idle'; botState[chatId] = state; return bot.sendMessage(chatId, ln.insufficient, { ...getMainMenu(user) }); }
+        try {
+            await new Transaction({ phone: user.phone, type: 'withdraw', amount: state.amount, method: state.method, smsText: `Transfer to: ${state.destinationPhone}` }).save();
+        } catch (e) {
+            await User.updateOne({ phone: user.phone }, { $inc: { mainBalance: state.amount } });
+            state.step = 'idle'; botState[chatId] = state;
+            return bot.sendMessage(chatId, ln.insufficient, { ...getMainMenu(user) });
+        }
+        bot.sendMessage(chatId, pushSystemNotice(witUser, 'withdrawal', ln.wit_success(state.amount, promoterDesk.escapeHtml(state.destinationPhone))), { parse_mode: "HTML", ...getMainMenu(witUser) });
         state.step = 'idle';
     }
     botState[chatId] = state;
@@ -6998,6 +7032,7 @@ bot.on('callback_query', async (query) => {
     // 4. ዊዝድሮው (Withdraw) ሲደረግ
     else if (data.startsWith('wit_')) { 
         if(!user) return bot.answerCallbackQuery(query.id);
+        if(!(Number(user.mainBalance) > 0)) { state.step = 'idle'; botState[chatId] = state; bot.answerCallbackQuery(query.id); return bot.sendMessage(chatId, ln.insufficient, { ...getMainMenu(user) }); }
         state.method = data.split('_')[1]; 
         state.destinationPhone = user.phone; 
         state.step = 'awaiting_wit_amt'; 
