@@ -552,37 +552,180 @@ function chooseMixedCall(ctx) {
     return { num: callableEmergencyNumber(pool, fourCorner), plan: 'emergency' };
 }
 
+const VAULT_FIELDS = ['virtualPrizePool', 'vaultTwoBalance', 'vaultThreeBalance'];
+const PAYOUT_MAX_WINNERS = 5;
+
 /**
- * Same vault routing declareWinners already uses. allowNegative keeps the
- * chosen vault's deficit instead of clamping it to zero or moving the charge.
+ * Vaults a human payout may be charged to, best first. A non-depositor (bonus
+ * winner) is paid from Kazena 1 only. A depositor starts with the vault that
+ * matches the winner shape (one human with one bot: Kazena 3; one human alone:
+ * Kazena 2; anything else: Kazena 1) and then tries the others in order.
+ */
+function payoutVaultOrder(shape) {
+    shape = shape || {};
+    if (!shape.depositor) return ['virtualPrizePool'];
+    const humans = Number(shape.humans) || 0;
+    const bots = Number(shape.bots) || 0;
+    let first = 'virtualPrizePool';
+    if (humans === 1 && bots === 1) first = 'vaultThreeBalance';
+    else if (humans === 1 && bots === 0) first = 'vaultTwoBalance';
+    return [first].concat(VAULT_FIELDS.filter((field) => field !== first));
+}
+
+function vaultBalance(balances, field) {
+    const value = Number(balances && balances[field]);
+    return Number.isFinite(value) ? value : 0;
+}
+
+function firstCoveringVault(balances, order, cash) {
+    for (let i = 0; i < order.length; i++) {
+        if (vaultBalance(balances, order[i]) >= cash - 1e-9) return order[i];
+    }
+    return null;
+}
+
+/**
+ * Smallest winner list, reached only by adding bots, whose per-human share fits
+ * inside one vault. Vaults are checked one at a time and never summed.
+ * humans/bots are the winners already on the list; at most five are paid.
+ * ok:false means even a five-way split cannot be covered, so the human must
+ * be blocked and the round closed on a bot.
+ */
+function planHumanPayout(ctx) {
+    ctx = ctx || {};
+    const pot = Number(ctx.pot) || 0;
+    const humans = Math.max(0, Math.floor(Number(ctx.humans) || 0));
+    const bots = Math.max(0, Math.floor(Number(ctx.bots) || 0));
+    const depositor = !!ctx.depositor;
+    if (humans === 0 || !(pot > 0)) {
+        return { ok: true, botsToAdd: 0, winners: humans + bots, share: 0, cash: 0, vault: null };
+    }
+    for (let add = 0; add === 0 || humans + bots + add <= PAYOUT_MAX_WINNERS; add++) {
+        const total = humans + bots + add;
+        const share = computeEvenSplit(pot, total);
+        const cash = Number((share * humans).toFixed(2));
+        const vault = firstCoveringVault(ctx.balances, payoutVaultOrder({ depositor, humans, bots: bots + add }), cash);
+        if (vault) return { ok: true, botsToAdd: add, winners: total, share, cash, vault };
+    }
+    const floorWinners = Math.max(PAYOUT_MAX_WINNERS, humans + bots);
+    const share = computeEvenSplit(pot, floorWinners);
+    return { ok: false, botsToAdd: 0, winners: floorWinners, share, cash: Number((share * humans).toFixed(2)), vault: null };
+}
+
+/**
+ * True when no human could be paid this round: a single human with four bots
+ * (the smallest share, pot / 5) still does not fit inside any one vault the
+ * human may be charged to. With no pot known, only fully empty vaults block.
+ * depositor:false checks Kazena 1 alone, which is all a bonus winner may use.
+ */
+function humanPayoutBlocked(balances, pot, opts) {
+    opts = opts || {};
+    const depositor = opts.depositor !== false;
+    const amount = Number(pot) || 0;
+    if (!(amount > 0)) {
+        return !VAULT_FIELDS.some((field) => vaultBalance(balances, field) > 0);
+    }
+    return !planHumanPayout({ balances, pot: amount, humans: 1, bots: 0, depositor }).ok;
+}
+
+/**
+ * Brings a winner list in line with what the vaults hold. Real winners keep
+ * their place; bots are added (up to five winners) until each human's cash
+ * share fits one vault. If even the five-way share does not fit, every human
+ * is withheld and the round closes on a bot. Bot-only lists pass unchanged.
+ */
+function enforceVaultCapacity(winners, ctx) {
+    ctx = ctx || {};
+    const list = (winners || []).slice();
+    const isHuman = (w) => !!(w && w.player && !w.player.isBot);
+    const isBot = (w) => !!(w && w.player && w.player.isBot);
+    const humans = list.filter(isHuman);
+    if (!humans.length) return { winners: list, plan: null, blocked: false, added: 0, withheld: [] };
+    const isDepositor = typeof ctx.isDepositor === 'function' ? ctx.isDepositor : (w) => !!(w.player && w.player.hasDeposited);
+    const depositor = humans.some((w) => isDepositor(w));
+    const plan = planHumanPayout({
+        balances: ctx.balances,
+        pot: ctx.pot,
+        humans: humans.length,
+        bots: list.filter(isBot).length,
+        depositor
+    });
+    let added = 0;
+    if (plan.ok) {
+        for (let i = 0; i < plan.botsToAdd; i++) {
+            if (typeof ctx.injectBot !== 'function' || !ctx.injectBot(list)) break;
+            added += 1;
+        }
+        if (added === plan.botsToAdd) return { winners: list, plan, blocked: false, added, withheld: [] };
+    }
+    const gate = withholdHumanWinners(list, { payoutBlocked: true, injectBot: ctx.injectBot });
+    return { winners: gate.winners, plan, blocked: true, added, withheld: gate.withheld };
+}
+
+/**
+ * Last check before anyone is credited: can the vaults pay every human on the
+ * final list exactly as it stands, with no more bots added? Normal rounds use
+ * the same capacity plan as enforceVaultCapacity. In Kazena 1 spread mode
+ * (ctx.spread) real winners are paid out of Kazena 1 alone, so Kazena 1 must
+ * hold the whole cash share.
+ */
+function payoutCovered(winners, ctx) {
+    ctx = ctx || {};
+    const list = (winners || []).filter(Boolean);
+    const humans = list.filter((w) => w.player && !w.player.isBot);
+    const bots = list.length - humans.length;
+    if (!humans.length) return { ok: true, cash: 0, vault: null };
+    const pot = Number(ctx.pot) || 0;
+    if (ctx.spread) {
+        const cash = Number((computeEvenSplit(pot, list.length) * humans.length).toFixed(2));
+        return { ok: vaultBalance(ctx.balances, 'virtualPrizePool') >= cash - 1e-9, cash, vault: 'virtualPrizePool' };
+    }
+    const isDepositor = typeof ctx.isDepositor === 'function' ? ctx.isDepositor : (w) => !!(w.player && w.player.hasDeposited);
+    const plan = planHumanPayout({ balances: ctx.balances, pot, humans: humans.length, bots, depositor: humans.some((w) => isDepositor(w)) });
+    return { ok: plan.ok && plan.botsToAdd === 0, cash: plan.cash, vault: plan.vault, plan };
+}
+
+/**
+ * Charges the human cash to one vault that can cover it, chosen by
+ * payoutVaultOrder. A vault never goes below zero: when none covers the
+ * amount (capacity checks run first, so this is a race with a balance edit),
+ * the shape's own vault (Kazena 1 for a lone depositor) is drained to zero
+ * and the gap is reported as shortfall. allowNegative is a legacy test switch that keeps the old
+ * shape-only routing and lets the vault go negative; the server never sets it.
  */
 function settleWinnerVault(balances, ctx) {
     const out = {
-        virtualPrizePool: Number(balances && balances.virtualPrizePool) || 0,
-        vaultTwoBalance: Number(balances && balances.vaultTwoBalance) || 0,
-        vaultThreeBalance: Number(balances && balances.vaultThreeBalance) || 0
+        virtualPrizePool: vaultBalance(balances, 'virtualPrizePool'),
+        vaultTwoBalance: vaultBalance(balances, 'vaultTwoBalance'),
+        vaultThreeBalance: vaultBalance(balances, 'vaultThreeBalance')
     };
     ctx = ctx || {};
     const realMoneyOut = Number(ctx.realMoneyOut) || 0;
-    if (!(realMoneyOut > 0)) return { balances: out, charged: null };
+    if (!(realMoneyOut > 0)) return { balances: out, charged: null, shortfall: 0 };
     const allowNegative = !!ctx.allowNegative;
-    let charged = null;
-    function deduct(field) {
-        out[field] = Number(out[field]) - realMoneyOut;
-        if (!allowNegative && out[field] < 0) out[field] = 0;
-        charged = field;
+    const order = payoutVaultOrder({
+        depositor: !!ctx.isWinnerDepositor,
+        humans: ctx.realWinnersCount,
+        bots: ctx.botWinnersCount
+    });
+    if (allowNegative) {
+        let field = 'virtualPrizePool';
+        if (ctx.isWinnerDepositor) {
+            if (ctx.realWinnersCount === 1 && ctx.botWinnersCount === 1 && ctx.totalWinners === 2) field = 'vaultThreeBalance';
+            else if (ctx.totalWinners === 1 && ctx.realWinnersCount === 1) field = 'vaultTwoBalance';
+        }
+        out[field] = Number((out[field] - realMoneyOut).toFixed(2));
+        return { balances: out, charged: field, shortfall: 0 };
     }
-    if (!ctx.isWinnerDepositor) {
-        deduct('virtualPrizePool');
-    } else if (ctx.realWinnersCount === 1 && ctx.botWinnersCount === 1 && ctx.totalWinners === 2) {
-        deduct('vaultThreeBalance');
-    } else if (ctx.totalWinners === 1 && ctx.realWinnersCount === 1) {
-        if (out.vaultTwoBalance >= realMoneyOut || allowNegative) deduct('vaultTwoBalance');
-        else deduct('virtualPrizePool');
-    } else {
-        deduct('virtualPrizePool');
-    }
-    return { balances: out, charged };
+    const covering = firstCoveringVault(out, order, realMoneyOut);
+    const field = covering || (order[0] === 'vaultTwoBalance' ? 'virtualPrizePool' : order[0]);
+    const held = Math.max(0, out[field]);
+    out[field] = Number(Math.max(0, held - realMoneyOut).toFixed(2));
+    return {
+        balances: out,
+        charged: field,
+        shortfall: covering ? 0 : Number((realMoneyOut - held).toFixed(2))
+    };
 }
 
 /**
@@ -731,6 +874,77 @@ function isRestrictedFromWinning(player, ctx) {
 
 function excludeRestrictedWinners(winners, ctx) {
     return (winners || []).filter((w) => !isRestrictedFromWinning(w && w.player, ctx));
+}
+
+/**
+ * Last check on the ball about to be called. While the Kazena vaults are
+ * unable to pay a human (ctx.payoutBlocked) a ball that finishes any real player's card, five
+ * in a line or four corners, is swapped for a ball that finishes none.
+ * Every earlier picker already avoids those balls, but its fallbacks
+ * (emergency picks, the safe-pool default) only avoid four corners.
+ * completesHuman(n) answers for one ball. A neutral ball is preferred so the
+ * scheduled bot finish is not pulled forward; at mustClose (the call cap) a
+ * ball that finishes a bot is preferred so the round can still end on a bot.
+ * unavoidable is true only when every remaining ball finishes a human card.
+ */
+function steerAwayFromHumanCompletion(num, ctx) {
+    ctx = ctx || {};
+    const completes = typeof ctx.completesHuman === 'function' ? ctx.completesHuman : function () { return false; };
+    if (ctx.payoutBlocked !== true || num == null || !completes(num)) {
+        return { num: num, swapped: false, unavoidable: false };
+    }
+    const rng = rngOf(ctx);
+    const botSet = new Set((ctx.botCompleting || []).map((n) => Number(n)));
+    const rest = (ctx.pool || []).map((n) => Number(n)).filter((n) => Number.isInteger(n) && n !== Number(num));
+    for (let i = rest.length - 1; i > 0; i--) {
+        const j = Math.floor(rng() * (i + 1));
+        const tmp = rest[i];
+        rest[i] = rest[j];
+        rest[j] = tmp;
+    }
+    const closers = rest.filter((n) => botSet.has(n));
+    const neutral = rest.filter((n) => !botSet.has(n));
+    const order = ctx.mustClose === true ? closers.concat(neutral) : neutral.concat(closers);
+    for (let i = 0; i < order.length; i++) {
+        if (!completes(order[i])) return { num: order[i], swapped: true, unavoidable: false };
+    }
+    return { num: num, swapped: false, unavoidable: true };
+}
+
+/**
+ * With payouts blocked no human may finish, so the round has to end on a bot by
+ * the call cap. Bot cards normally close it on their own; this covers the
+ * rounds where they cannot (no bot is seated, or every bot-finishing ball
+ * also finishes a human card). True once the cap is reached with no winner.
+ */
+function mustCloseOnBot(ctx) {
+    ctx = ctx || {};
+    return ctx.payoutBlocked === true
+        && (Number(ctx.winnerCount) || 0) === 0
+        && (Number(ctx.calledCount) || 0) >= HARD_CAP_CALLS;
+}
+
+/**
+ * Settlement gate for blocked payouts (ctx.payoutBlocked: no single Kazena can cover pot / 5). Every human is
+ * withheld, including a human whose card already closed: nothing may be paid
+ * to a person out of vaults that hold nothing. Bots stay. When only humans
+ * were on the list, injectBot is asked for a bot so the round still closes
+ * on one. With payouts open the list passes through untouched.
+ */
+function withholdHumanWinners(winners, ctx) {
+    ctx = ctx || {};
+    const list = (winners || []).slice();
+    if (ctx.payoutBlocked !== true) return { winners: list, withheld: [], blocked: false };
+    const kept = [];
+    const withheld = [];
+    list.forEach((winner) => {
+        if (winner && winner.player && !winner.player.isBot) withheld.push(winner);
+        else kept.push(winner);
+    });
+    if (!kept.length && withheld.length && typeof ctx.injectBot === 'function') {
+        for (let attempt = 0; attempt < 10 && !kept.length; attempt++) ctx.injectBot(kept);
+    }
+    return { winners: kept, withheld: withheld, blocked: withheld.length > 0 };
 }
 
 /**
@@ -2539,12 +2753,21 @@ module.exports = {
     primeDrawLookup,
     drawProfile,
     settleWinnerVault,
+    payoutVaultOrder,
+    planHumanPayout,
+    humanPayoutBlocked,
+    enforceVaultCapacity,
+    payoutCovered,
+    PAYOUT_MAX_WINNERS,
     capWinnerList,
     absorbMissedRealWinners,
     isLockedHumanWinner,
     restoreLockedHumanWinners,
     isRestrictedFromWinning,
     excludeRestrictedWinners,
+    withholdHumanWinners,
+    steerAwayFromHumanCompletion,
+    mustCloseOnBot,
     dropDeniedBonusWinners,
     collectMatchingCompletingNumbers,
     allowedBonusReleaseNumbers,

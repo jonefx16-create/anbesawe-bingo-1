@@ -212,7 +212,7 @@ test('bonus win chance blocks bonus-funded stakes and still pays real play-balan
     const server = fs.readFileSync(path.join(__dirname, '../server.js'), 'utf8');
     const admin = fs.readFileSync(path.join(__dirname, '../public/admin.html'), 'utf8');
     assert.ok(server.indexOf('dropDeniedBonusWinners(winners, winCtx.eligCtx)') !== -1);
-    assert.ok(server.indexOf('declareWinners(winnersThisRound, { allowNegativeVault, eligCtx })') !== -1);
+    assert.ok(server.indexOf('declareWinners(winnersThisRound, { eligCtx })') !== -1);
     assert.ok(server.indexOf('bonusWinPercent > 0 && (Math.random() * 100) < bonusWinPercent') !== -1);
     assert.ok(server.indexOf('function lockRoundAllowBonusWin') !== -1);
     assert.ok(server.indexOf('mainDeducted + stakeSplit.realFromPlay') !== -1);
@@ -1789,7 +1789,7 @@ test('split-win payload and board render the closed bot kartela', () => {
     const server = fs.readFileSync(path.join(__dirname, '../server.js'), 'utf8');
     assert.ok(server.includes('chooseMixedCall'), 'a mixed win must scan for an authentic shared ball');
     assert.ok(server.includes('closeWinningTicket'), 'winning cards must be marked closed on their grid');
-    assert.ok(server.includes('allowNegativeVault'), 'an emergency split must be allowed to record a vault deficit');
+    assert.ok(server.includes('enforceVaultCapacity'), 'an emergency split is topped up with bots so no vault records a deficit');
     assert.ok(server.includes('winForBots'), 'bot-only draws stay on the seated bot numbers');
     const emitAt = server.indexOf("io.emit('game_winner'");
     assert.ok(emitAt !== -1, 'winner broadcast missing');

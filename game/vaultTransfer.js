@@ -58,6 +58,19 @@ function applyDepositVaultSplit(state, amount, settings) {
 }
 
 /**
+ * True when Kazena 1 (virtualPrizePool), Kazena 2 (vaultTwoBalance), and
+ * Kazena 3 (vaultThreeBalance) all hold nothing. A deficit counts as empty:
+ * a human payout is allowed to push a vault below zero, and that must not
+ * read as money available. A missing or unreadable balance is treated as 0.
+ */
+function vaultsAreEmpty(balances) {
+    const b = balances || {};
+    return !(Number(b.virtualPrizePool) > 0)
+        && !(Number(b.vaultTwoBalance) > 0)
+        && !(Number(b.vaultThreeBalance) > 0);
+}
+
+/**
  * How a card purchase may draw on the two wallets.
  * Play balance is used first. A shortfall comes from the main wallet in
  * either switch position. While the switch is on, that main-wallet amount
@@ -424,6 +437,7 @@ module.exports = {
     planDepositVaultTransfer: planDepositVaultTransfer,
     applyDepositVaultSplit: applyDepositVaultSplit,
     cardStakeFromWallets: cardStakeFromWallets,
+    vaultsAreEmpty: vaultsAreEmpty,
     planKazenaWinnerShape: planKazenaWinnerShape,
     planKazenaRealDeduction: planKazenaRealDeduction,
     applyKazenaWinnerShape: applyKazenaWinnerShape,

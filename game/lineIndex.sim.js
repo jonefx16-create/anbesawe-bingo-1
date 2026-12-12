@@ -604,7 +604,7 @@ function assertWarmupMapAndZeroSkip() {
     const fs = require('fs');
     const path = require('path');
     const server = fs.readFileSync(path.join(__dirname, '../server.js'), 'utf8');
-    ['useEarlyMap', 'USER_5_MATCH_LOCK', 'roundResolutionLocked', 'applyPanicShield', 'primeDrawLookup', 'allowNegativeVault', 'pullFinishCall', 'bookCardPurchase'].forEach(function (token) {
+    ['useEarlyMap', 'USER_5_MATCH_LOCK', 'roundResolutionLocked', 'applyPanicShield', 'primeDrawLookup', 'enforceVaultCapacity', 'pullFinishCall', 'bookCardPurchase'].forEach(function (token) {
         if (server.indexOf(token) === -1) fail('server is missing ' + token);
     });
     if (server.indexOf('shapeCardsLeaderboard(rows).slice') === -1) fail('leaderboard shaping changed');
