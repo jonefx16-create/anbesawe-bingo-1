@@ -5997,6 +5997,14 @@ setInterval(() => {
                 if (Number.isInteger(cardId)) seenWinCards.add(cardId);
             }
 
+            if (gameEngine.mustCloseOnBot({ vaultsEmpty: eligCtx.vaultsEmpty, winnerCount: winnersThisRound.length, calledCount: calledNumbers.length })) {
+                // Empty vaults and the call cap reached with no winner: close
+                // on a bot rather than let the draw run on to call 75.
+                for (let attempt = 0; attempt < 10 && !winnersThisRound.length; attempt++) {
+                    claimSyntheticBot(botPlayers.slice().sort(() => Math.random() - 0.5), seenWinCards, winnersThisRound);
+                }
+            }
+
             if (winnersThisRound.length > 0) {
                 const lockedAtClose = winnersThisRound.filter((w) => gameEngine.isLockedHumanWinner(w));
                 let hasBlockedWinner = false;

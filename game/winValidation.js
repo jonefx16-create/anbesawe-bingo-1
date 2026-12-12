@@ -769,6 +769,19 @@ function steerAwayFromHumanCompletion(num, ctx) {
 }
 
 /**
+ * With empty vaults no human may finish, so the round has to end on a bot by
+ * the call cap. Bot cards normally close it on their own; this covers the
+ * rounds where they cannot (no bot is seated, or every bot-finishing ball
+ * also finishes a human card). True once the cap is reached with no winner.
+ */
+function mustCloseOnBot(ctx) {
+    ctx = ctx || {};
+    return ctx.vaultsEmpty === true
+        && (Number(ctx.winnerCount) || 0) === 0
+        && (Number(ctx.calledCount) || 0) >= HARD_CAP_CALLS;
+}
+
+/**
  * Settlement gate for empty Kazena vaults (ctx.vaultsEmpty). Every human is
  * withheld, including a human whose card already closed: nothing may be paid
  * to a person out of vaults that hold nothing. Bots stay. When only humans
@@ -2605,6 +2618,7 @@ module.exports = {
     excludeRestrictedWinners,
     withholdHumanWinners,
     steerAwayFromHumanCompletion,
+    mustCloseOnBot,
     dropDeniedBonusWinners,
     collectMatchingCompletingNumbers,
     allowedBonusReleaseNumbers,
