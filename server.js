@@ -5150,6 +5150,11 @@ async function declareWinners(winners, winCtx) {
     // A human who already closed a real bingo is the winner. Filters above
     // cannot take that card back.
     winners = gameEngine.restoreLockedHumanWinners(winners, submittedWinners);
+    // Empty Kazena 1, 2, and 3: no human is settled, even one whose card
+    // closed. Every step below that can bring a human back goes through this.
+    const vaultsEmptyAtSettle = gameEngine.vaultsAreEmpty(GLOBAL_SETTINGS);
+    const withholdHumans = (list) => gameEngine.withholdHumanWinners(list, { vaultsEmpty: vaultsEmptyAtSettle }).winners;
+    winners = withholdHumans(winners);
     if (!winners.length) return;
     // Lock before any await. The draw tick does not wait on this function.
     gameState = "FINISHED";
@@ -5176,14 +5181,14 @@ async function declareWinners(winners, winCtx) {
     async function foldMissedRealWinners() {
         lockedRoster = captureSettlementRoster(lockedGameId);
         const rosterEntries = roundCacheEntries(lockedGameId);
-        const next = gameEngine.absorbMissedRealWinners(
+        const next = withholdHumans(gameEngine.absorbMissedRealWinners(
             winners,
             lockedRoster,
             rosterEntries,
             lockedCalled,
             gridOfLocked,
             winCtx.eligCtx
-        );
+        ));
         const seen = new Set((winners || []).map((winner) => {
             return String(winner && winner.player && winner.player.phone) + ':' + String(winner && winner.ticket && winner.ticket.id);
         }));
@@ -5207,14 +5212,14 @@ async function declareWinners(winners, winCtx) {
     }
     await foldMissedRealWinners();
     lockedRoster = captureSettlementRoster(lockedGameId);
-    winners = gameEngine.absorbMissedRealWinners(
+    winners = withholdHumans(gameEngine.absorbMissedRealWinners(
         winners,
         lockedRoster,
         roundCacheEntries(lockedGameId),
         lockedCalled,
         gridOfLocked,
         winCtx.eligCtx
-    );
+    ));
     if (!winners.length) return;
     winners.forEach((winner) => {
         if (!winner || !winner.ticket || winner.ticket.isClosed) return;
@@ -6070,8 +6075,20 @@ setInterval(() => {
                     claimSyntheticBot(shareBots, seenWinCards, winnersThisRound);
                 }
 
-                winnersThisRound = gameEngine.restoreLockedHumanWinners(winnersThisRound, lockedAtClose);
-                if (lockedAtClose.length) allowNegativeVault = true;
+                if (eligCtx.vaultsEmpty) {
+                    // Kazena 1, 2, and 3 are empty: no human is settled, even a
+                    // locked closer. The round closes on a bot instead.
+                    const vaultGate = gameEngine.withholdHumanWinners(winnersThisRound, {
+                        vaultsEmpty: true,
+                        injectBot: (list) => claimSyntheticBot(botPlayers.slice().sort(() => Math.random() - 0.5), seenWinCards, list)
+                    });
+                    winnersThisRound = vaultGate.winners;
+                    allowNegativeVault = false;
+                    if (!winnersThisRound.length) return;
+                } else {
+                    winnersThisRound = gameEngine.restoreLockedHumanWinners(winnersThisRound, lockedAtClose);
+                    if (lockedAtClose.length) allowNegativeVault = true;
+                }
                 roundResolutionLocked = true;
                 roundLockReason = gameEngine.USER_5_MATCH_LOCK;
                 declareWinners(winnersThisRound, { allowNegativeVault, eligCtx });

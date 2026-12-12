@@ -734,6 +734,29 @@ function excludeRestrictedWinners(winners, ctx) {
 }
 
 /**
+ * Settlement gate for empty Kazena vaults (ctx.vaultsEmpty). Every human is
+ * withheld, including a human whose card already closed: nothing may be paid
+ * to a person out of vaults that hold nothing. Bots stay. When only humans
+ * were on the list, injectBot is asked for a bot so the round still closes
+ * on one. With the vaults funded the list passes through untouched.
+ */
+function withholdHumanWinners(winners, ctx) {
+    ctx = ctx || {};
+    const list = (winners || []).slice();
+    if (ctx.vaultsEmpty !== true) return { winners: list, withheld: [], blocked: false };
+    const kept = [];
+    const withheld = [];
+    list.forEach((winner) => {
+        if (winner && winner.player && !winner.player.isBot) withheld.push(winner);
+        else kept.push(winner);
+    });
+    if (!kept.length && withheld.length && typeof ctx.injectBot === 'function') {
+        for (let attempt = 0; attempt < 10 && !kept.length; attempt++) ctx.injectBot(kept);
+    }
+    return { winners: kept, withheld: withheld, blocked: withheld.length > 0 };
+}
+
+/**
  * Settlement gate for the bonus win chance. A 0% setting (or a missed
  * round-start roll) removes only humans who are strictly denied: bonus
  * funds, or no approved deposit. Bots and every eligible co-winner on
@@ -2545,6 +2568,7 @@ module.exports = {
     restoreLockedHumanWinners,
     isRestrictedFromWinning,
     excludeRestrictedWinners,
+    withholdHumanWinners,
     dropDeniedBonusWinners,
     collectMatchingCompletingNumbers,
     allowedBonusReleaseNumbers,
