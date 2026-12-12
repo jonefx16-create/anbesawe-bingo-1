@@ -98,13 +98,13 @@ function splitPlayStake(playDeducted, unplayedRealDeposit) {
  * Cooldown stays blocked. Bonus-funded stakes are blocked unless this
  * resolution's bonus win chance allows them. Card generation still uses
  * a wider bonus/cooldown net so bonus-credit stakes get high-variance cards.
- * While ctx.vaultsEmpty is true (Kazena 1, 2, and 3 all hold nothing) every
- * real player is blocked, whatever their tier, so no human can be settled
- * out of vaults that have nothing in them.
+ * While ctx.payoutBlocked is true (no single Kazena holds even the smallest
+ * share, pot / 5) every real player is blocked, whatever their tier, so no
+ * human can be settled out of vaults that cannot pay.
  */
 function classifyPlayer(player, ctx) {
     const elig = classifyPlayerTier(player, ctx);
-    if (!ctx || ctx.vaultsEmpty !== true || !player || player.isBot) return elig;
+    if (!ctx || ctx.payoutBlocked !== true || !player || player.isBot) return elig;
     return Object.assign({}, elig, { blocked: true, isStandard: false });
 }
 

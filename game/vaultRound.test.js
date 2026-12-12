@@ -132,20 +132,24 @@ test('which vault is funded changes the admin "ai" plan, and all-empty always pl
     assert.strictEqual(plan(EMPTY), 'bots');
 });
 
-test('boundary balances: any positive Birr in any vault unblocks, zero and negative do not', () => {
+test('boundary balances (pot 100): a vault holding at least pot / 5 = 20 unblocks, less than that does not', () => {
     const cases = [
-        [{ virtualPrizePool: 0.01, vaultTwoBalance: 0, vaultThreeBalance: 0 }, false],
-        [{ virtualPrizePool: 0, vaultTwoBalance: 0.01, vaultThreeBalance: 0 }, false],
-        [{ virtualPrizePool: 0, vaultTwoBalance: 0, vaultThreeBalance: 0.01 }, false],
+        [{ virtualPrizePool: 20, vaultTwoBalance: 0, vaultThreeBalance: 0 }, false],
+        [{ virtualPrizePool: 19.99, vaultTwoBalance: 0, vaultThreeBalance: 0 }, true],
+        [{ virtualPrizePool: 0, vaultTwoBalance: 20, vaultThreeBalance: 0 }, false],
+        [{ virtualPrizePool: 0, vaultTwoBalance: 0, vaultThreeBalance: 20 }, false],
+        [{ virtualPrizePool: 0, vaultTwoBalance: 0, vaultThreeBalance: 19.99 }, true],
+        [{ virtualPrizePool: 15, vaultTwoBalance: 15, vaultThreeBalance: 15 }, true],
         [{ virtualPrizePool: -50, vaultTwoBalance: -1, vaultThreeBalance: 0 }, true],
-        [{ virtualPrizePool: -50, vaultTwoBalance: 0, vaultThreeBalance: 7 }, false],
+        [{ virtualPrizePool: -50, vaultTwoBalance: 0, vaultThreeBalance: 25 }, false],
         [{ virtualPrizePool: undefined, vaultTwoBalance: null, vaultThreeBalance: 'abc' }, true]
     ];
     cases.forEach((entry) => {
-        const empty = entry[1];
-        assert.strictEqual(engine.vaultsAreEmpty(entry[0]), empty, JSON.stringify(entry[0]));
-        rounds((seed) => ({ seed, balances: entry[0], configuredForce: 'real' }), 12).forEach((round, i) => {
-            assert.strictEqual(round.humanWon, !empty, JSON.stringify(entry[0]) + ' seed ' + (i + 1));
+        const blocked = entry[1];
+        assert.strictEqual(engine.humanPayoutBlocked(entry[0], 100), blocked, JSON.stringify(entry[0]));
+        rounds((seed) => ({ seed, balances: entry[0], configuredForce: 'real', prize: 100 }), 12).forEach((round, i) => {
+            assert.strictEqual(round.humanWon, !blocked, JSON.stringify(entry[0]) + ' seed ' + (i + 1));
+            if (!blocked) assert.strictEqual(round.payout.shortfall, 0, 'the charged vault covers the payout');
         });
     });
 });
@@ -212,11 +216,11 @@ test('vaults funded mid-round: no ball is swapped once Birr is in a vault and a 
 test('mustCloseOnBot fires only at the call cap, with empty vaults and no winner', () => {
     const cap = engine.HARD_CAP_CALLS;
     assert.strictEqual(cap, 23);
-    assert.strictEqual(engine.mustCloseOnBot({ vaultsEmpty: true, winnerCount: 0, calledCount: cap }), true);
-    assert.strictEqual(engine.mustCloseOnBot({ vaultsEmpty: true, winnerCount: 0, calledCount: cap + 1 }), true, 'a failed claim keeps retrying');
-    assert.strictEqual(engine.mustCloseOnBot({ vaultsEmpty: true, winnerCount: 0, calledCount: cap - 1 }), false);
-    assert.strictEqual(engine.mustCloseOnBot({ vaultsEmpty: true, winnerCount: 1, calledCount: cap }), false);
-    assert.strictEqual(engine.mustCloseOnBot({ vaultsEmpty: false, winnerCount: 0, calledCount: cap }), false);
+    assert.strictEqual(engine.mustCloseOnBot({ payoutBlocked: true, winnerCount: 0, calledCount: cap }), true);
+    assert.strictEqual(engine.mustCloseOnBot({ payoutBlocked: true, winnerCount: 0, calledCount: cap + 1 }), true, 'a failed claim keeps retrying');
+    assert.strictEqual(engine.mustCloseOnBot({ payoutBlocked: true, winnerCount: 0, calledCount: cap - 1 }), false);
+    assert.strictEqual(engine.mustCloseOnBot({ payoutBlocked: true, winnerCount: 1, calledCount: cap }), false);
+    assert.strictEqual(engine.mustCloseOnBot({ payoutBlocked: false, winnerCount: 0, calledCount: cap }), false);
     assert.strictEqual(engine.mustCloseOnBot({ winnerCount: 0, calledCount: cap }), false);
     assert.strictEqual(engine.mustCloseOnBot(), false);
 });
@@ -229,7 +233,7 @@ test('the server tick closes on a bot at the cap before it resolves winners', ()
     assert.ok(winnersAt > capAt, 'it runs before the winner block');
     const block = server.slice(capAt, winnersAt);
     assert.ok(block.includes('claimSyntheticBot'));
-    assert.ok(block.includes('eligCtx.vaultsEmpty'));
+    assert.ok(block.includes('eligCtx.payoutBlocked'));
 });
 
 console.log('\n' + passed + ' tests passed');

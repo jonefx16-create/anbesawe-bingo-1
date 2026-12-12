@@ -180,10 +180,17 @@ test('ai rounds replayed 100 times: pot 1000 / Kazena 1 450 is mostly 1 user + 2
     assert.ok(exact >= 85, 'planned 1+2 shape occurred ' + exact + '/100');
 });
 
-test('a shortfall is real: one user plus two bots against Kazena 1 = 300 leaves Kazena 1 at -33.33', () => {
-    const paid = settleRoundMoney({ prize: 1000, winners: crew(1, 2), balances: K(300) });
-    assert.strictEqual(paid.split, 333.33);
-    assert.strictEqual(round2(paid.balances.virtualPrizePool), -33.33);
+test('a short split is topped up with a bot instead of overdrawing: user + 2 bots against Kazena 1 = 300 becomes 1 + 3 at 250', () => {
+    let seq = 0;
+    const gate = engine.enforceVaultCapacity(crew(1, 2), {
+        balances: K(300), pot: 1000, injectBot: (list) => { seq += 1; list.push(bot(60 + seq)); return true; }
+    });
+    assert.strictEqual(gate.blocked, false);
+    assert.strictEqual(gate.added, 1);
+    const paid = settleRoundMoney({ prize: 1000, winners: gate.winners, balances: K(300) });
+    assert.strictEqual(paid.split, 250);
+    assert.deepStrictEqual(paid.balances, K(50));
+    assert.strictEqual(paid.shortfall, 0);
 });
 
 // 2. Kazena 1 spread mode (vaultOneSpreadEnabled): credits capped by the balance
@@ -242,14 +249,14 @@ test('a depositor sharing with one bot is paid from Kazena 3; a non-depositor fr
     const dep = settleRoundMoney({ prize: 1000, winners: crew(1, 1, true), balances: K(300, 0, 600) });
     assert.strictEqual(dep.charged, 'vaultThreeBalance');
     assert.deepStrictEqual(dep.balances, K(300, 0, 100));
-    const bonus = settleRoundMoney({ prize: 1000, winners: crew(1, 1, false), balances: K(300, 0, 600) });
+    const bonus = settleRoundMoney({ prize: 1000, winners: crew(1, 1, false), balances: K(800, 0, 600) });
     assert.strictEqual(bonus.charged, 'virtualPrizePool');
-    assert.deepStrictEqual(bonus.balances, K(-200, 0, 600));
+    assert.deepStrictEqual(bonus.balances, K(300, 0, 600));
 });
 
 test('a depositor sharing with two or more bots is paid from Kazena 1', () => {
     [2, 3, 4].forEach((bots) => {
-        const paid = settleRoundMoney({ prize: 1000, winners: crew(1, bots, true), balances: K(300, 0, 600) });
+        const paid = settleRoundMoney({ prize: 1000, winners: crew(1, bots, true), balances: K(600, 0, 600) });
         assert.strictEqual(paid.charged, 'virtualPrizePool', bots + ' bots');
         assert.strictEqual(paid.balances.vaultThreeBalance, 600);
     });
@@ -374,21 +381,23 @@ test('a depositor winning solo is paid from Kazena 2, a non-depositor from Kazen
     assert.deepStrictEqual(bonus.balances, K(500, 0, 0));
 });
 
-test('a user solo larger than the Kazena pays out anyway and the Kazena goes negative', () => {
-    const dep = settleRoundMoney({ prize: 1000, winners: crew(1, 0, true), balances: K(300, 0, 0) });
-    assert.strictEqual(dep.humanShare, 1000);
-    assert.deepStrictEqual(dep.balances, K(300, -1000, 0));
-    const bonus = settleRoundMoney({ prize: 1000, winners: crew(1, 0, false), balances: K(300, 0, 0) });
-    assert.deepStrictEqual(bonus.balances, K(-700, 0, 0));
+test('a user solo larger than any one Kazena is never paid out of an overdrawn vault', () => {
+    const dep = engine.settleWinnerVault(K(300, 0, 0), {
+        realMoneyOut: 1000, isWinnerDepositor: true, realWinnersCount: 1, botWinnersCount: 0, totalWinners: 1
+    });
+    assert.ok(dep.balances.virtualPrizePool >= 0 && dep.balances.vaultTwoBalance >= 0 && dep.balances.vaultThreeBalance >= 0);
+    assert.strictEqual(dep.shortfall, 700, 'the gap is reported, not booked as a deficit');
+    const gate = engine.enforceVaultCapacity(crew(1, 0, true), {
+        balances: K(300), pot: 1000, injectBot: (list) => { list.push(bot(list.length + 70)); return true; }
+    });
+    assert.strictEqual(gate.winners.length, 4, 'the solo is topped up to 1 user + 3 bots');
 });
 
-test('server passes allowNegative for every human payout, so the Kazena 1 fallback is never reached', () => {
-    assert.ok(/allowNegative:\s*humanPayout\s*\|\|/.test(server), 'server must allow negative for human payouts');
-    const strict = engine.settleWinnerVault(K(300, 0, 0), {
-        realMoneyOut: 1000, isWinnerDepositor: true, realWinnersCount: 1, botWinnersCount: 0, totalWinners: 1, allowNegative: false
-    });
-    assert.strictEqual(strict.charged, 'virtualPrizePool', 'without allowNegative the engine would fall back to Kazena 1');
-    assert.strictEqual(strict.balances.vaultTwoBalance, 0);
+test('the server never lets a human payout overdraw a vault', () => {
+    assert.ok(!/allowNegative:\s*humanPayout/.test(server));
+    assert.ok(!server.includes('allowNegativeVault'));
+    assert.ok(/enforceVaultCapacity\(/.test(server));
+    assert.ok(/humanPayoutBlocked\(/.test(server));
 });
 
 test('a solo is only planned when a Kazena covers it: Kazena 2 >= pot, or Kazena 1 >= 5 x pot', () => {
@@ -408,8 +417,7 @@ test('an unplanned user solo that no Kazena covers gets up to four bots so the s
     });
     assert.strictEqual(shielded.winners.length, 5);
     assert.strictEqual(shielded.winners.filter((w) => w.player.isBot).length, 4);
-    assert.strictEqual(shielded.allowNegative, true);
-    const paid = settleRoundMoney({ prize: 1000, winners: shielded.winners, balances: K(300), allowNegative: shielded.allowNegative });
+    const paid = settleRoundMoney({ prize: 1000, winners: shielded.winners, balances: K(300) });
     assert.strictEqual(paid.split, 200);
     assert.deepStrictEqual(paid.balances, K(100));
 });
@@ -423,15 +431,16 @@ test('an unplanned user solo that Kazena 2 covers keeps the whole pot and no bot
     assert.strictEqual(shielded.allowNegative, false);
 });
 
-test('admin-forced "real" ignores the Kazena: a user solo takes 1000 against Kazena 1 = 300', () => {
+test('admin-forced "real" no longer ignores the Kazena: against Kazena 1 = 300 the user is split with 3 bots at 250', () => {
     for (let seed = 1; seed <= 40; seed++) {
-        const dep = simulateRound({ seed, balances: K(300), configuredForce: 'real', prize: 1000, bots: 3, humans: 2, depositors: 2 });
-        assert.strictEqual(dep.payout.humans, 1);
-        assert.strictEqual(dep.payout.bots, 0);
-        assert.strictEqual(dep.payout.humanShare, 1000);
-        assert.deepStrictEqual(dep.payout.balances, K(300, -1000, 0));
-        const bonus = simulateRound({ seed, balances: K(300), configuredForce: 'real', prize: 1000, bots: 3, humans: 2, depositors: 0 });
-        assert.deepStrictEqual(bonus.payout.balances, K(-700, 0, 0));
+        [2, 0].forEach((depositors) => {
+            const r = simulateRound({ seed, balances: K(300), configuredForce: 'real', prize: 1000, bots: 3, humans: 2, depositors });
+            assert.strictEqual(r.payout.humans, 1);
+            assert.strictEqual(r.payout.bots, 3);
+            assert.strictEqual(r.payout.split, 250);
+            assert.deepStrictEqual(r.payout.balances, K(50));
+            assert.strictEqual(r.payout.shortfall, 0);
+        });
     }
 });
 

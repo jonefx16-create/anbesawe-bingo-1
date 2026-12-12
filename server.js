@@ -5063,6 +5063,14 @@ function claimSyntheticBot(availableBots, seenWinCards, winners) {
     return true;
 }
 
+function claimAnyBot(bots, seenWinCards, winners) {
+    for (let attempt = 0; attempt < 10; attempt++) {
+        const shuffled = (bots || []).slice().sort(() => Math.random() - 0.5);
+        if (claimSyntheticBot(shuffled, seenWinCards, winners)) return true;
+    }
+    return false;
+}
+
 function closeBotWinnerKartelas(winners) {
     const list = Array.isArray(winners) ? winners.slice() : [];
     for (let i = 0; i < list.length; i++) {
@@ -5150,10 +5158,31 @@ async function declareWinners(winners, winCtx) {
     // A human who already closed a real bingo is the winner. Filters above
     // cannot take that card back.
     winners = gameEngine.restoreLockedHumanWinners(winners, submittedWinners);
-    // Empty Kazena 1, 2, and 3: no human is settled, even one whose card
-    // closed. Every step below that can bring a human back goes through this.
-    const vaultsEmptyAtSettle = gameEngine.vaultsAreEmpty(GLOBAL_SETTINGS);
-    const withholdHumans = (list) => gameEngine.withholdHumanWinners(list, { vaultsEmpty: vaultsEmptyAtSettle }).winners;
+    // Every step that can bring a human back goes through this gate. It adds
+    // bots until each human's cash share fits one vault, and withholds the
+    // human (closing on a bot) when even a five-way share does not fit.
+    // Kazena 1 spread mode pays real credits capped at its own balance, so it
+    // only needs the blocked check, not the bot top-up.
+    const spreadMode = GLOBAL_SETTINGS.vaultOneSpreadEnabled === true && (Number(GLOBAL_SETTINGS.virtualPrizePool) || 0) > 0;
+    const withholdHumans = (list) => {
+        syncPrizePoolFromSeats();
+        const pot = Number((totalPrizePool + (Number(jackpotBoostAmount) || 0)).toFixed(2));
+        if (gameEngine.humanPayoutBlocked(GLOBAL_SETTINGS, pot)) {
+            return gameEngine.withholdHumanWinners(list, {
+                payoutBlocked: true,
+                injectBot: (next) => claimAnyBot(settlementBots(), settlementSeenCards(next), next)
+            }).winners;
+        }
+        if (spreadMode) return list;
+        return gameEngine.enforceVaultCapacity(list, {
+            balances: GLOBAL_SETTINGS,
+            pot,
+            isDepositor: (w) => !!(w.player.hasDeposited),
+            injectBot: (next) => claimAnyBot(settlementBots(), settlementSeenCards(next), next)
+        }).winners;
+    };
+    const settlementBots = () => Object.values(lockedRoster || activePlayers).filter((p) => p && p.isBot);
+    const settlementSeenCards = (list) => new Set((list || []).map((w) => Number(w && w.ticket && w.ticket.id)).filter(Number.isInteger));
     winners = withholdHumans(winners);
     if (!winners.length) return;
     // Lock before any await. The draw tick does not wait on this function.
@@ -5349,7 +5378,6 @@ async function declareWinners(winners, winCtx) {
             }
         }
     } else if (realMoneyOut > 0) {
-        const humanPayout = winners.some((w) => w && w.player && !w.player.isBot);
         const settled = gameEngine.settleWinnerVault({
             virtualPrizePool: GLOBAL_SETTINGS.virtualPrizePool,
             vaultTwoBalance: GLOBAL_SETTINGS.vaultTwoBalance,
@@ -5359,9 +5387,9 @@ async function declareWinners(winners, winCtx) {
             isWinnerDepositor,
             realWinnersCount,
             botWinnersCount,
-            totalWinners,
-            allowNegative: humanPayout || !!winCtx.allowNegativeVault
+            totalWinners
         });
+        if (settled.shortfall > 0) console.error('vault payout shortfall', settled.charged, settled.shortfall);
         GLOBAL_SETTINGS.virtualPrizePool = settled.balances.virtualPrizePool;
         GLOBAL_SETTINGS.vaultTwoBalance = settled.balances.vaultTwoBalance;
         GLOBAL_SETTINGS.vaultThreeBalance = settled.balances.vaultThreeBalance;
@@ -5720,7 +5748,7 @@ setInterval(() => {
             const allowBonusWin = lockRoundAllowBonusWin();
             const eligCtx = {
                 allowBonusWin,
-                vaultsEmpty: gameEngine.vaultsAreEmpty(GLOBAL_SETTINGS),
+                payoutBlocked: gameEngine.humanPayoutBlocked(GLOBAL_SETTINGS, totalPrizePool + jackpotBoostAmount),
                 activeCooldowns,
                 timeBans,
                 now: Date.now(),
@@ -5953,12 +5981,12 @@ setInterval(() => {
                 numToCall = safePool.length > 0 ? safePool[0] : currentDrawSequence.filter(n => !restrictedHits.fourCorner.includes(n))[0] || currentDrawSequence[0];
             }
 
-            if (!ballAlreadyCalled && eligCtx.vaultsEmpty) {
+            if (!ballAlreadyCalled && eligCtx.payoutBlocked) {
                 // Kazena 1, 2, and 3 are empty: no ball may finish a real
                 // player's card, so none can reach settlement as a win.
                 const humanFinishing = new Set(winForBlocked.concat(winForEligibleReal, winForDepositor, restrictedHits.fourCorner).map((n) => Number(n)));
                 const steered = gameEngine.steerAwayFromHumanCompletion(numToCall, {
-                    vaultsEmpty: true,
+                    payoutBlocked: true,
                     pool: currentDrawSequence,
                     botCompleting: winForBots,
                     mustClose: currentTurn >= gameEngine.HARD_CAP_CALLS,
@@ -5997,7 +6025,7 @@ setInterval(() => {
                 if (Number.isInteger(cardId)) seenWinCards.add(cardId);
             }
 
-            if (gameEngine.mustCloseOnBot({ vaultsEmpty: eligCtx.vaultsEmpty, winnerCount: winnersThisRound.length, calledCount: calledNumbers.length })) {
+            if (gameEngine.mustCloseOnBot({ payoutBlocked: eligCtx.payoutBlocked, winnerCount: winnersThisRound.length, calledCount: calledNumbers.length })) {
                 // Empty vaults and the call cap reached with no winner: close
                 // on a bot rather than let the draw run on to call 75.
                 for (let attempt = 0; attempt < 10 && !winnersThisRound.length; attempt++) {
@@ -6021,7 +6049,6 @@ setInterval(() => {
                 const plannedClose = (plannedAuthentic || plannedSynthetic) && !isEarlyWin;
                 const humanWinners = winnersThisRound.filter((w) => w.player && !w.player.isBot);
                 const unexpectedHuman = humanWinners.length > 0 && (isEarlyWin || !plannedClose || hasBlockedWinner);
-                let allowNegativeVault = false;
 
                 function noteMixDepWinners(list) {
                     if (forceWinner !== 'mix_dep') return;
@@ -6048,7 +6075,6 @@ setInterval(() => {
                         injectBot: (list) => claimSyntheticBot(panicBots, seenWinCards, list)
                     });
                     winnersThisRound = shield.winners;
-                    allowNegativeVault = !!shield.allowNegative;
                 } else {
                     let originalWinners = winnersThisRound.slice();
                     winnersThisRound = gameEngine.restoreLockedHumanWinners(
@@ -6069,8 +6095,7 @@ setInterval(() => {
                             injectBot: (list) => claimSyntheticBot(panicBots, seenWinCards, list)
                         });
                         winnersThisRound = shield.winners;
-                        allowNegativeVault = !!shield.allowNegative;
-                    } else if (plannedSynthetic) {
+                        } else if (plannedSynthetic) {
                         noteMixDepWinners(winnersThisRound);
                         let mixCount = GLOBAL_SETTINGS.mixBotCount === 0 ? 0 : (GLOBAL_SETTINGS.mixBotCount || 1);
                         let haveBots = winnersThisRound.filter((w) => w.player && w.player.isBot).length;
@@ -6104,23 +6129,32 @@ setInterval(() => {
                     claimSyntheticBot(shareBots, seenWinCards, winnersThisRound);
                 }
 
-                if (eligCtx.vaultsEmpty) {
-                    // Kazena 1, 2, and 3 are empty: no human is settled, even a
-                    // locked closer. The round closes on a bot instead.
+                if (eligCtx.payoutBlocked) {
+                    // No vault can cover even a five-way share (pot / 5): no
+                    // human is settled, even a locked closer. The round
+                    // closes on a bot instead.
                     const vaultGate = gameEngine.withholdHumanWinners(winnersThisRound, {
-                        vaultsEmpty: true,
-                        injectBot: (list) => claimSyntheticBot(botPlayers.slice().sort(() => Math.random() - 0.5), seenWinCards, list)
+                        payoutBlocked: true,
+                        injectBot: (list) => claimAnyBot(botPlayers, seenWinCards, list)
                     });
                     winnersThisRound = vaultGate.winners;
-                    allowNegativeVault = false;
                     if (!winnersThisRound.length) return;
                 } else {
                     winnersThisRound = gameEngine.restoreLockedHumanWinners(winnersThisRound, lockedAtClose);
-                    if (lockedAtClose.length) allowNegativeVault = true;
+                    // Top the winner list up with bots until each human's cash
+                    // share fits one vault; block the human if five ways is not enough.
+                    const capacity = gameEngine.enforceVaultCapacity(winnersThisRound, {
+                        balances: GLOBAL_SETTINGS,
+                        pot: totalPrizePool + jackpotBoostAmount,
+                        isDepositor: (w) => !!w.player.hasDeposited,
+                        injectBot: (list) => claimAnyBot(botPlayers, seenWinCards, list)
+                    });
+                    winnersThisRound = capacity.winners;
+                    if (!winnersThisRound.length) return;
                 }
                 roundResolutionLocked = true;
                 roundLockReason = gameEngine.USER_5_MATCH_LOCK;
-                declareWinners(winnersThisRound, { allowNegativeVault, eligCtx });
+                declareWinners(winnersThisRound, { eligCtx });
                 return; // 🔥 ጌሙ ድርግም ብሎ እዚሁ ይዘጋል!
             }
         }

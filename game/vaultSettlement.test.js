@@ -35,7 +35,7 @@ test('vaultsAreEmpty is true only when Kazena 1, 2, and 3 all hold nothing', () 
 
 test('empty Kazena vaults block every real player and leave bots alone', () => {
     const open = { allowBonusWin: true, activeCooldowns: {}, timeBans: {} };
-    const empty = Object.assign({ vaultsEmpty: true }, open);
+    const empty = Object.assign({ payoutBlocked: true }, open);
     const depositor = { phone: '0911', isBot: false, hasDeposited: true, realBetAmount: 20 };
     const botPlayer = { phone: 'bot1', isBot: true };
 
@@ -45,7 +45,7 @@ test('empty Kazena vaults block every real player and leave bots alone', () => {
     assert.strictEqual(blocked.isStandard, false);
     assert.strictEqual(blocked.tier, engine.TIER.STANDARD);
     assert.strictEqual(engine.classifyPlayer(botPlayer, empty).blocked, false);
-    assert.strictEqual(engine.classifyPlayer(depositor, Object.assign({ vaultsEmpty: false }, open)).blocked, false);
+    assert.strictEqual(engine.classifyPlayer(depositor, Object.assign({ payoutBlocked: false }, open)).blocked, false);
 
     assert.strictEqual(engine.isRestrictedFromWinning(depositor, empty), true);
     assert.strictEqual(engine.isRestrictedFromWinning(depositor, open), false);
@@ -68,18 +68,18 @@ test('empty Kazena vaults block every real player and leave bots alone', () => {
 
 test('withholdHumanWinners passes everyone through while the vaults hold Birr', () => {
     const list = [human('0911'), bot('b1')];
-    const out = engine.withholdHumanWinners(list, { vaultsEmpty: false });
+    const out = engine.withholdHumanWinners(list, { payoutBlocked: false });
     assert.deepStrictEqual(out.winners, list);
     assert.strictEqual(out.blocked, false);
     assert.deepStrictEqual(engine.withholdHumanWinners(list).winners, list);
-    assert.deepStrictEqual(engine.withholdHumanWinners(list, { vaultsEmpty: 'yes' }).winners, list);
+    assert.deepStrictEqual(engine.withholdHumanWinners(list, { payoutBlocked: 'yes' }).winners, list);
 });
 
 test('withholdHumanWinners drops every human, locked closers included, and keeps bots', () => {
     const closer = human('0911', { ticket: { id: 7, isClosed: true, status: 'won' } });
     assert.strictEqual(engine.isLockedHumanWinner(closer), true);
     const mixed = [closer, bot('b1'), human('0912')];
-    const out = engine.withholdHumanWinners(mixed, { vaultsEmpty: true });
+    const out = engine.withholdHumanWinners(mixed, { payoutBlocked: true });
     assert.strictEqual(out.blocked, true);
     assert.strictEqual(out.withheld.length, 2);
     assert.deepStrictEqual(out.winners.map((w) => w.player.phone), ['b1']);
@@ -88,7 +88,7 @@ test('withholdHumanWinners drops every human, locked closers included, and keeps
 test('withholdHumanWinners closes a human-only round on an injected bot', () => {
     let calls = 0;
     const out = engine.withholdHumanWinners([human('0911')], {
-        vaultsEmpty: true,
+        payoutBlocked: true,
         injectBot: (list) => { calls += 1; list.push(bot('house')); return true; }
     });
     assert.strictEqual(calls, 1);
@@ -96,7 +96,7 @@ test('withholdHumanWinners closes a human-only round on an injected bot', () => 
     assert.strictEqual(out.winners.some((w) => !w.player.isBot), false);
 
     const retried = engine.withholdHumanWinners([human('0911')], {
-        vaultsEmpty: true,
+        payoutBlocked: true,
         injectBot: (list) => {
             calls += 1;
             if (calls < 4) return false;
@@ -106,14 +106,14 @@ test('withholdHumanWinners closes a human-only round on an injected bot', () => 
     });
     assert.strictEqual(retried.winners.length, 1, 'a failed bot claim is retried');
 
-    const none = engine.withholdHumanWinners([human('0911')], { vaultsEmpty: true, injectBot: () => false });
+    const none = engine.withholdHumanWinners([human('0911')], { payoutBlocked: true, injectBot: () => false });
     assert.deepStrictEqual(none.winners, [], 'a human is never left on the list when no bot can be claimed');
 });
 
 test('a bot-only list is untouched and no extra bot is injected', () => {
     let calls = 0;
     const out = engine.withholdHumanWinners([bot('b1'), bot('b2')], {
-        vaultsEmpty: true,
+        payoutBlocked: true,
         injectBot: () => { calls += 1; return true; }
     });
     assert.strictEqual(calls, 0);
@@ -222,7 +222,7 @@ function simulateEmptyVaultRound(seed, hostile) {
         let num = choice && choice.num != null ? choice.num : pool[0];
         if (hostile && humanHits.length) num = humanHits[Math.floor(rng() * humanHits.length)];
         const steered = engine.steerAwayFromHumanCompletion(num, {
-            vaultsEmpty: true,
+            payoutBlocked: true,
             pool,
             botCompleting: botHits,
             mustClose: turn >= engine.HARD_CAP_CALLS,
@@ -264,15 +264,15 @@ test('empty vaults: even when the picker hands back a finishing ball every time,
 test('steerAwayFromHumanCompletion leaves a safe ball and a funded round alone', () => {
     const completesHuman = (n) => n === 7;
     const base = { pool: [7, 8, 9], completesHuman };
-    assert.deepStrictEqual(engine.steerAwayFromHumanCompletion(8, Object.assign({ vaultsEmpty: true }, base)), { num: 8, swapped: false, unavoidable: false });
-    assert.deepStrictEqual(engine.steerAwayFromHumanCompletion(7, Object.assign({ vaultsEmpty: false }, base)), { num: 7, swapped: false, unavoidable: false });
+    assert.deepStrictEqual(engine.steerAwayFromHumanCompletion(8, Object.assign({ payoutBlocked: true }, base)), { num: 8, swapped: false, unavoidable: false });
+    assert.deepStrictEqual(engine.steerAwayFromHumanCompletion(7, Object.assign({ payoutBlocked: false }, base)), { num: 7, swapped: false, unavoidable: false });
     assert.deepStrictEqual(engine.steerAwayFromHumanCompletion(7, base), { num: 7, swapped: false, unavoidable: false });
-    assert.strictEqual(engine.steerAwayFromHumanCompletion(null, Object.assign({ vaultsEmpty: true }, base)).swapped, false);
+    assert.strictEqual(engine.steerAwayFromHumanCompletion(null, Object.assign({ payoutBlocked: true }, base)).swapped, false);
 });
 
 test('steerAwayFromHumanCompletion swaps a finishing ball and picks the right kind of replacement', () => {
     const completesHuman = (n) => n === 7 || n === 8;
-    const ctx = { vaultsEmpty: true, pool: [7, 8, 9, 10], completesHuman, botCompleting: [10], rng: () => 0.3 };
+    const ctx = { payoutBlocked: true, pool: [7, 8, 9, 10], completesHuman, botCompleting: [10], rng: () => 0.3 };
     const early = engine.steerAwayFromHumanCompletion(7, ctx);
     assert.strictEqual(early.swapped, true);
     assert.strictEqual(early.num, 9, 'a neutral ball is preferred before the call cap');
@@ -285,12 +285,12 @@ test('steerAwayFromHumanCompletion swaps a finishing ball and picks the right ki
 });
 
 test('steerAwayFromHumanCompletion reports when every remaining ball finishes a real card', () => {
-    const out = engine.steerAwayFromHumanCompletion(7, { vaultsEmpty: true, pool: [7, 8], completesHuman: () => true });
+    const out = engine.steerAwayFromHumanCompletion(7, { payoutBlocked: true, pool: [7, 8], completesHuman: () => true });
     assert.deepStrictEqual(out, { num: 7, swapped: false, unavoidable: true });
 });
 
 test('the round loop and declareWinners both route human winners through the vault gate', () => {
-    assert.ok(server.includes('vaultsEmpty: gameEngine.vaultsAreEmpty(GLOBAL_SETTINGS)'), 'eligCtx carries the live balances');
+    assert.ok(server.includes('payoutBlocked: gameEngine.humanPayoutBlocked(GLOBAL_SETTINGS, totalPrizePool + jackpotBoostAmount)'), 'eligCtx carries the live balances');
 
     const declareStart = server.indexOf('async function declareWinners');
     const declareEnd = server.indexOf('\nasync function ', declareStart + 10) === -1
@@ -307,16 +307,17 @@ test('the round loop and declareWinners both route human winners through the vau
     assert.strictEqual(absorbs, 2, 'both absorbMissedRealWinners calls are gated');
     assert.ok(!/[^(]gameEngine\.absorbMissedRealWinners\(/.test(declare), 'no ungated absorb call is left');
 
-    const tickGate = server.indexOf('if (eligCtx.vaultsEmpty) {');
-    const tickDeclare = server.indexOf('declareWinners(winnersThisRound, { allowNegativeVault, eligCtx })');
+    const tickGate = server.indexOf('if (eligCtx.payoutBlocked) {');
+    const tickDeclare = server.indexOf('declareWinners(winnersThisRound, { eligCtx })');
     assert.ok(tickGate !== -1 && tickDeclare > tickGate, 'the draw loop gates humans before it declares');
     const tickBlock = server.slice(tickGate, tickDeclare);
     assert.ok(tickBlock.includes('withholdHumanWinners'));
-    assert.ok(tickBlock.includes('claimSyntheticBot'), 'a human-only round closes on a bot');
-    assert.ok(tickBlock.includes('allowNegativeVault = false'));
+    assert.ok(tickBlock.includes('claimAnyBot'), 'a human-only round closes on a bot');
+    assert.ok(!server.includes('allowNegativeVault'), 'no human payout may overdraw a vault');
     assert.ok(tickBlock.includes('if (!winnersThisRound.length) return;'));
     const restoreInTick = tickBlock.indexOf('restoreLockedHumanWinners');
-    assert.ok(restoreInTick === -1 || tickBlock.indexOf('} else {') < restoreInTick, 'the locked-closer restore only runs when the vaults are funded');
+    assert.ok(restoreInTick === -1 || tickBlock.indexOf('} else {') < restoreInTick, 'the locked-closer restore only runs when a vault can pay');
+    assert.ok(tickBlock.includes('enforceVaultCapacity'), 'a payable round is topped up with bots to fit the vault');
 });
 
 test('the ball guard sits after every picker fallback and before the ball is called', () => {
@@ -325,7 +326,7 @@ test('the ball guard sits after every picker fallback and before the ball is cal
     const pushAt = server.indexOf('calledNumbers.push(numToCall)');
     assert.ok(safetyAt !== -1 && swapAt > safetyAt, 'it runs after the safe-pool fallback');
     assert.ok(pushAt > swapAt, 'it runs before the ball is called');
-    const block = server.slice(server.lastIndexOf('if (!ballAlreadyCalled && eligCtx.vaultsEmpty)', swapAt), pushAt);
+    const block = server.slice(server.lastIndexOf('if (!ballAlreadyCalled && eligCtx.payoutBlocked)', swapAt), pushAt);
     assert.ok(block.includes('winForBlocked') && block.includes('winForEligibleReal') && block.includes('winForDepositor') && block.includes('restrictedHits.fourCorner'));
     assert.ok(block.includes('collectSameBallWinners'), 'it also asks the same check settlement uses');
     assert.ok(block.includes('if (steered.swapped) numToCall = steered.num'));

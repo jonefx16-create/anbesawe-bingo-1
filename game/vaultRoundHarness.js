@@ -4,7 +4,7 @@
  * Test harness that replays one draw round the way the server tick does,
  * with the Kazena balances as an input. It calls the same engine functions in
  * the same order as the PLAYING branch of the server tick: eligibility with
- * vaultsEmpty, the round plan, target pick, the line-index pools, the picker,
+ * payoutBlocked, the round plan, target pick, the line-index pools, the picker,
  * the safe-pool fallback, the empty-vault ball guard, the same-ball winner
  * scan, and the empty-vault settlement gate. Nothing here touches the
  * database or sockets.
@@ -109,11 +109,11 @@ function simulateRound(spec) {
 
     for (let turn = 1; turn <= (spec.maxCalls || 75); turn++) {
         const balances = balancesNow();
-        const vaultsEmpty = engine.vaultsAreEmpty(balances);
-        emptyTicks.push(vaultsEmpty);
+        const payoutBlocked = engine.humanPayoutBlocked(balances, spec.prize == null ? 100 : spec.prize);
+        emptyTicks.push(payoutBlocked);
         const eligCtx = {
             allowBonusWin: spec.allowBonusWin !== false,
-            vaultsEmpty,
+            payoutBlocked,
             activeCooldowns: {},
             timeBans: {},
             now: Date.now(),
@@ -217,17 +217,17 @@ function simulateRound(spec) {
         if (!completesFiveLine && (num === null || restrictedHits.fourCorner.includes(num))) {
             num = safePool.length > 0 ? safePool[0] : (pool.filter((n) => !restrictedHits.fourCorner.includes(n))[0] || pool[0]);
         }
-        if (spec.hostile && vaultsEmpty) {
+        if (spec.hostile && payoutBlocked) {
             const hits = engine.collectRestrictedCompletingNumbers(activePlayers, called, pool, eligCtx, lineIndex).blocked
                 .concat(winForBlocked);
             if (hits.length) num = hits[Math.floor(rng() * hits.length)];
         }
         const pickedByPicker = num;
 
-        if (vaultsEmpty) {
+        if (payoutBlocked) {
             const humanFinishing = new Set(winForBlocked.concat(winForEligibleReal, winForDepositor, restrictedHits.fourCorner).map((n) => Number(n)));
             const steered = engine.steerAwayFromHumanCompletion(num, {
-                vaultsEmpty: true,
+                payoutBlocked: true,
                 pool,
                 botCompleting: winForBots,
                 mustClose: turn >= engine.HARD_CAP_CALLS,
@@ -249,16 +249,16 @@ function simulateRound(spec) {
         humans.concat(bots).forEach((p) => {
             if (finishesCard(p, called)) winners.push({ player: p, ticket: p.ticketsData[0], authenticClose: true });
         });
-        if (engine.mustCloseOnBot({ vaultsEmpty, winnerCount: winners.length, calledCount: called.length })) {
+        if (engine.mustCloseOnBot({ payoutBlocked, winnerCount: winners.length, calledCount: called.length })) {
             winners.push({ player: seatPlayer('cap-' + turn, 9500 + turn, true, mix), ticket: { id: 9500 + turn }, syntheticClose: true });
             result.capClosed = true;
         }
         if (!winners.length) continue;
 
-        if (vaultsEmpty) {
+        if (payoutBlocked) {
             const humanHit = winners.some((w) => !w.player.isBot);
             const gate = engine.withholdHumanWinners(winners, {
-                vaultsEmpty: true,
+                payoutBlocked: true,
                 injectBot: (list) => {
                     list.push({ player: seatPlayer('house-' + turn, 9000 + turn, true, mix), ticket: { id: 9000 + turn }, syntheticClose: true });
                     return true;
@@ -268,7 +268,7 @@ function simulateRound(spec) {
             result.injected = humanHit && gate.winners.every((w) => w.syntheticClose);
             winners = gate.winners;
         }
-        if (!vaultsEmpty && winners.some((w) => !w.player.isBot)) {
+        if (!payoutBlocked && winners.some((w) => !w.player.isBot)) {
             const composed = composeHumanRound(winners, {
                 plan: roundWinPlan,
                 forceWinner,
@@ -281,14 +281,20 @@ function simulateRound(spec) {
                 mix
             });
             winners = composed.winners;
-            result.allowNegative = composed.allowNegative;
+            const capacity = engine.enforceVaultCapacity(winners, {
+                balances,
+                pot: spec.prize == null ? 100 : spec.prize,
+                isDepositor: (w) => !!w.player.hasDeposited,
+                injectBot: (list) => { list.push(syntheticBotWinner(mix)); return true; }
+            });
+            result.capacity = { blocked: capacity.blocked, added: capacity.added, plan: capacity.plan };
+            winners = capacity.winners;
         }
         result.winners = winners;
         result.payout = settleRoundMoney({
             prize: spec.prize == null ? 100 : spec.prize,
             winners,
-            balances,
-            allowNegative: result.allowNegative === true
+            balances
         });
         result.roundWinPlan = roundWinPlan;
         result.humanWon = winners.some((w) => !w.player.isBot);
@@ -325,7 +331,6 @@ function composeHumanRound(winners, ctx) {
     const unexpectedHuman = isEarlyWin || !plannedClose || blocked;
     const addBot = (list) => { list.push(syntheticBotWinner(ctx.mix)); return true; };
     let list = winners.slice();
-    let allowNegative = false;
     if (unexpectedHuman) {
         const soleHuman = humanWinners.length === 1 && list.length === 1;
         const shield = engine.applyPanicShield(list, {
@@ -339,7 +344,6 @@ function composeHumanRound(winners, ctx) {
             injectBot: addBot
         });
         list = shield.winners;
-        allowNegative = !!shield.allowNegative;
     } else if (plannedSynthetic) {
         const mixCount = ctx.mixCount === 0 ? 0 : (ctx.mixCount || 1);
         const haveBots = list.filter((w) => w.player.isBot).length;
@@ -362,7 +366,7 @@ function composeHumanRound(winners, ctx) {
     if (soloHumans.length === 1 && soloBots.length === 0 && list.length < 5 && engine.minimumBotShare(soloHumans[0].player, ctx.eligCtx) > 0) {
         addBot(list);
     }
-    return { winners: list, allowNegative };
+    return { winners: list };
 }
 
 /**
@@ -385,8 +389,7 @@ function settleRoundMoney(ctx) {
         isWinnerDepositor: humans.some((w) => w.player.hasDeposited),
         realWinnersCount: humans.length,
         botWinnersCount: bots.length,
-        totalWinners: winners.length,
-        allowNegative: humans.length > 0 || ctx.allowNegative === true
+        totalWinners: winners.length
     });
     return {
         split,
@@ -396,6 +399,7 @@ function settleRoundMoney(ctx) {
         botShareTotal: Number((split * bots.length).toFixed(2)),
         realMoneyOut,
         charged: settled.charged,
+        shortfall: settled.shortfall,
         balances: settled.balances
     };
 }
