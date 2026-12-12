@@ -4530,6 +4530,57 @@ test('bots buy cards on a staggered human schedule instead of one burst', () => 
     }
 });
 
+test('vaultsAreEmpty is true only when Kazena 1, 2, and 3 all hold nothing', () => {
+    assert.strictEqual(engine.vaultsAreEmpty({ virtualPrizePool: 0, vaultTwoBalance: 0, vaultThreeBalance: 0 }), true);
+    assert.strictEqual(engine.vaultsAreEmpty({}), true);
+    assert.strictEqual(engine.vaultsAreEmpty(null), true);
+    assert.strictEqual(engine.vaultsAreEmpty({ virtualPrizePool: 'x', vaultTwoBalance: NaN }), true);
+    assert.strictEqual(engine.vaultsAreEmpty({ virtualPrizePool: -40, vaultTwoBalance: 0, vaultThreeBalance: -5 }), true, 'a deficit is not money');
+    assert.strictEqual(engine.vaultsAreEmpty({ virtualPrizePool: 0.01, vaultTwoBalance: 0, vaultThreeBalance: 0 }), false);
+    assert.strictEqual(engine.vaultsAreEmpty({ virtualPrizePool: 0, vaultTwoBalance: 10, vaultThreeBalance: 0 }), false);
+    assert.strictEqual(engine.vaultsAreEmpty({ virtualPrizePool: 0, vaultTwoBalance: 0, vaultThreeBalance: 3 }), false);
+});
+
+test('empty Kazena vaults block every real player and leave bots alone', () => {
+    const open = { allowBonusWin: true, activeCooldowns: {}, timeBans: {} };
+    const empty = Object.assign({ vaultsEmpty: true }, open);
+    const depositor = { phone: '0911', isBot: false, hasDeposited: true, realBetAmount: 20 };
+    const bot = { phone: 'bot1', isBot: true };
+
+    assert.strictEqual(engine.classifyPlayer(depositor, open).blocked, false);
+    const blocked = engine.classifyPlayer(depositor, empty);
+    assert.strictEqual(blocked.blocked, true);
+    assert.strictEqual(blocked.isStandard, false);
+    assert.strictEqual(blocked.tier, engine.TIER.STANDARD, 'the tier and prize lane are unchanged');
+    assert.strictEqual(engine.classifyPlayer(bot, empty).blocked, false);
+    assert.strictEqual(engine.classifyPlayer(depositor, Object.assign({ vaultsEmpty: false }, open)).blocked, false);
+
+    assert.strictEqual(engine.isRestrictedFromWinning(depositor, empty), true);
+    assert.strictEqual(engine.isRestrictedFromWinning(depositor, open), false);
+    assert.strictEqual(engine.isRestrictedFromWinning(bot, empty), false);
+    assert.strictEqual(engine.isPrimaryTargetEligible(depositor, empty), false);
+
+    const sets = engine.buildEligibilitySets([depositor, { phone: '0912', hasDeposited: true }], empty);
+    assert.deepStrictEqual(sets.eligibleRealPhones, []);
+    assert.deepStrictEqual(sets.depositorPhones, []);
+    assert.deepStrictEqual(sets.blockedPhones.sort(), ['0911', '0912']);
+
+    const plan = engine.planRoundWinner({
+        configuredForce: 'real',
+        eligibleRealCount: sets.eligibleRealPhones.length,
+        depositorCount: sets.depositorPhones.length,
+        botCount: 3
+    }, engine.createBotWinController());
+    assert.strictEqual(plan.forceWinner, 'bots', 'an empty-vault round is steered to a bot win');
+});
+
+test('the round loop feeds the live Kazena balances into the eligibility context', () => {
+    const fs = require('fs');
+    const path = require('path');
+    const server = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+    assert.ok(server.includes('vaultsEmpty: gameEngine.vaultsAreEmpty(GLOBAL_SETTINGS)'));
+});
+
 Promise.all(pendingTests).then(() => {
     console.log('\n' + passed + ' tests passed');
 }).catch((err) => {

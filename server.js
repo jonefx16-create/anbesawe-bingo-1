@@ -5715,6 +5715,7 @@ setInterval(() => {
             const allowBonusWin = lockRoundAllowBonusWin();
             const eligCtx = {
                 allowBonusWin,
+                vaultsEmpty: gameEngine.vaultsAreEmpty(GLOBAL_SETTINGS),
                 activeCooldowns,
                 timeBans,
                 now: Date.now(),
