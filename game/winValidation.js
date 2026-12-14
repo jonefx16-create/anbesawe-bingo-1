@@ -663,6 +663,29 @@ function enforceVaultCapacity(winners, ctx) {
 }
 
 /**
+ * True when the winners a single ball would produce include a human the
+ * vaults cannot pay even after the most bots the list can take. Settlement
+ * would withhold that human without closing the card, so the draw must pick
+ * another ball (another count) instead of letting the bots close beside them.
+ * A human the vaults can pay is a verified co-winner and is left alone.
+ */
+function humanWinWouldBeWithheld(winners, ctx) {
+    ctx = ctx || {};
+    const list = (winners || []).filter(Boolean);
+    const humans = list.filter((w) => w.player && !w.player.isBot);
+    if (!humans.length) return false;
+    const bots = list.length - humans.length;
+    const plan = planHumanPayout({
+        balances: ctx.balances,
+        pot: ctx.pot,
+        humans: humans.length,
+        bots,
+        depositor: humans.some((w) => !!w.player.hasDeposited)
+    });
+    return !plan.ok;
+}
+
+/**
  * Last check before anyone is credited: can the vaults pay every human on the
  * final list exactly as it stands, with no more bots added? Normal rounds use
  * the same capacity plan as enforceVaultCapacity. In Kazena 1 spread mode
@@ -2757,6 +2780,7 @@ module.exports = {
     planHumanPayout,
     humanPayoutBlocked,
     enforceVaultCapacity,
+    humanWinWouldBeWithheld,
     payoutCovered,
     PAYOUT_MAX_WINNERS,
     capWinnerList,

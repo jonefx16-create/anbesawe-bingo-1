@@ -6018,25 +6018,40 @@ setInterval(() => {
                 numToCall = safePool.length > 0 ? safePool[0] : currentDrawSequence.filter(n => !restrictedHits.fourCorner.includes(n))[0] || currentDrawSequence[0];
             }
 
-            if (!ballAlreadyCalled && eligCtx.payoutBlocked) {
-                // Kazena 1, 2, and 3 are empty: no ball may finish a real
-                // player's card, so none can reach settlement as a win.
+            if (!ballAlreadyCalled) {
+                // A ball that finishes a real card is only allowed when that
+                // human can be paid. With the vaults empty (payoutBlocked) no
+                // human can. Otherwise the human is checked against the exact
+                // winners this ball would make (bots that close on the same
+                // count included): a payable human is a verified co-winner,
+                // one the vaults cannot cover is steered away to another
+                // count instead of being held without a win.
                 const humanFinishing = new Set(winForBlocked.concat(winForEligibleReal, winForDepositor, restrictedHits.fourCorner).map((n) => Number(n)));
+                const payoutPot = Number((totalPrizePool + (Number(jackpotBoostAmount) || 0)).toFixed(2));
+                const sameBallOn = (n) => gameEngine.collectSameBallWinners(
+                    activePlayers,
+                    roundEntriesForTick,
+                    calledNumbers.concat([Number(n)]),
+                    sameBallGrid
+                );
+                const completesWithheldHuman = (n) => {
+                    const emptyVaults = eligCtx.payoutBlocked === true;
+                    if (emptyVaults) {
+                        return humanFinishing.has(Number(n)) || sameBallOn(n).some((w) => w && w.player && !w.player.isBot);
+                    }
+                    if (!humanFinishing.has(Number(n))) return false;
+                    return gameEngine.humanWinWouldBeWithheld(sameBallOn(n), { balances: GLOBAL_SETTINGS, pot: payoutPot });
+                };
                 const steered = gameEngine.steerAwayFromHumanCompletion(numToCall, {
                     payoutBlocked: true,
                     pool: currentDrawSequence,
                     botCompleting: winForBots,
                     mustClose: currentTurn >= gameEngine.HARD_CAP_CALLS,
-                    completesHuman: (n) => humanFinishing.has(Number(n)) || gameEngine.collectSameBallWinners(
-                        activePlayers,
-                        roundEntriesForTick,
-                        calledNumbers.concat([Number(n)]),
-                        sameBallGrid
-                    ).some((w) => w && w.player && !w.player.isBot),
+                    completesHuman: completesWithheldHuman,
                     rng: Math.random
                 });
                 if (steered.swapped) numToCall = steered.num;
-                else if (steered.unavoidable) console.warn('empty vaults: every remaining ball finishes a real card, settlement gate will withhold it');
+                else if (steered.unavoidable) console.warn('every remaining ball finishes a real card the vaults cannot pay, settlement gate will withhold it');
             }
 
             if (!ballAlreadyCalled) {
