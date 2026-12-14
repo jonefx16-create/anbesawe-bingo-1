@@ -13,6 +13,20 @@ const LINE_BUILD_END = 13;
 // The winning ball is still taken from 14–23.
 const USER_LINE_START = 10;
 const USER_LINE_END = 14;
+// A room fills before it plays: the lobby countdown never starts the draw until
+// this many seated players (real and bot) are in the room.
+const DEFAULT_MIN_PLAYERS_TO_START = 5;
+
+function requiredPlayersToStart(settings) {
+    const raw = settings && settings.minPlayersToStart;
+    const value = Math.floor(Number(raw));
+    return Number.isFinite(value) && value >= 1 ? value : DEFAULT_MIN_PLAYERS_TO_START;
+}
+
+function roomIsFilled(seatedPlayers, settings) {
+    const seated = Math.floor(Number(seatedPlayers));
+    return Number.isFinite(seated) && seated >= requiredPlayersToStart(settings);
+}
 const SHARED_READY_MIN = 14;
 const SHARED_READY_MAX = 18;
 
@@ -112,6 +126,9 @@ module.exports = {
     FINISH_CALL_MIN,
     FINISH_CALL_MAX,
     SCATTER_CALL_END,
+    DEFAULT_MIN_PLAYERS_TO_START,
+    requiredPlayersToStart,
+    roomIsFilled,
     LINE_BUILD_START,
     LINE_BUILD_END,
     USER_LINE_START,
