@@ -629,15 +629,6 @@ function humanPayoutBlocked(balances, pot, opts) {
 }
 
 /**
- * True when Kazena 1, 2 and 3 are all empty (0 birr or less). With nothing to
- * pay out, nobody may join a round, no bot may be seated, and no ball may be
- * called until a vault is funded again.
- */
-function kazenaEmpty(balances) {
-    return !VAULT_FIELDS.some((field) => vaultBalance(balances, field) > 0);
-}
-
-/**
  * Brings a winner list in line with what the vaults hold. Real winners keep
  * their place; bots are added (up to five winners) until each human's cash
  * share fits one vault. If even the five-way share does not fit, every human
@@ -2765,7 +2756,6 @@ module.exports = {
     payoutVaultOrder,
     planHumanPayout,
     humanPayoutBlocked,
-    kazenaEmpty,
     enforceVaultCapacity,
     payoutCovered,
     PAYOUT_MAX_WINNERS,
