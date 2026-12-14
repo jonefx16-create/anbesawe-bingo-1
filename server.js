@@ -4005,6 +4005,9 @@ app.post('/api/admin/inject-live-bots', auth, async (req, res) => {
         if (gameState !== "WAITING") {
             return res.json({ success: false, message: "❌ ጌሙ እየተጫወተ ነው! ቦቶችን ማስገባት የሚቻለው ሰዓት እየቆጠረ (WAITING) ላይ ሲሆን ብቻ ነው።" });
         }
+        if (kazenaIsEmpty()) {
+            return res.json({ success: false, message: "❌ ካዝና 1, 2 እና 3 ባዶ ናቸው (0 ብር)! ካዝናው እስኪሞላ ቦቶችን ማስገባት አይቻልም።" });
+        }
 
         let amount = parseInt(req.body.amount, 10);
         if (!amount || amount <= 0) return res.json({ success: false, message: "ትክክለኛ ቁጥር ያስገቡ!" });
@@ -4842,13 +4845,18 @@ async function loadBotJoinBatch(amount, dist) {
     return gameEngine.buildBotJoinQueue(gathered, want, dist, countFreeCardIds(), busy);
 }
 
+function kazenaIsEmpty() {
+    return gameEngine.kazenaEmpty(GLOBAL_SETTINGS);
+}
+
 function enqueueJoinedBots(amount, dist, generation) {
+    if (kazenaIsEmpty()) return Promise.resolve(0);
     botFillInFlight = true;
     const run = botJoinChain.then(async () => {
         try {
-            if (generation !== botFillGeneration || gameState !== "WAITING") return 0;
+            if (generation !== botFillGeneration || gameState !== "WAITING" || kazenaIsEmpty()) return 0;
             const queued = await loadBotJoinBatch(amount, dist);
-            if (generation !== botFillGeneration || gameState !== "WAITING") return 0;
+            if (generation !== botFillGeneration || gameState !== "WAITING" || kazenaIsEmpty()) return 0;
             for (let i = 0; i < queued.length; i++) gameBotsQueue.push(queued[i]);
             if (queued.length > 1) gameBotsQueue = gameBotsQueue.sort(() => Math.random() - 0.5);
             armHumanBotPurchases();
@@ -4932,7 +4940,7 @@ function clearBotPurchasePlan() {
 
 // One card per call so a bot's 2–4 cards show up as separate clicks.
 function seatOneBotCard(item) {
-    if (!item || gameState !== 'WAITING') return false;
+    if (!item || gameState !== 'WAITING' || kazenaIsEmpty()) return false;
     const botDb = item.bot;
     if (!botDb || !botDb.phone) return false;
     const already = activePlayers[botDb.phone];
@@ -5667,7 +5675,7 @@ setInterval(() => {
     if (gameState === "WAITING") {
         gameClock--;
         
-        if (GLOBAL_SETTINGS.isBotSystemActive && !botRosterRequested && gameBotsQueue.length === 0 && gameClock > 0) {
+        if (GLOBAL_SETTINGS.isBotSystemActive && !botRosterRequested && gameBotsQueue.length === 0 && gameClock > 0 && !kazenaIsEmpty()) {
             botRosterRequested = true;
             const generation = ++botFillGeneration;
             const ramp = botRampController.nextCount({ settings: GLOBAL_SETTINGS, now: Date.now() });
@@ -5690,7 +5698,7 @@ setInterval(() => {
 
         syncPrizePoolFromSeats();
         io.emit('game_status', { 
-            state: gameState, timer: gameClock, totalPrizePool, jackpotBoost: jackpotBoostAmount,
+            state: gameState, timer: gameClock, totalPrizePool, jackpotBoost: jackpotBoostAmount, kazenaEmpty: kazenaIsEmpty(),
             totalTickets, ticketPrice: GLOBAL_SETTINGS.ticketPrice, vaultTransferEnabled: GLOBAL_SETTINGS.vaultTransferEnabled !== false, calledNumbers, playersCount: Object.keys(activePlayers).length, gameId, 
             maxTickets: GLOBAL_SETTINGS.maxTicketsPerUser, depBannerTextAm: GLOBAL_SETTINGS.depBannerTextAm, depBannerTextEn: GLOBAL_SETTINGS.depBannerTextEn, witBannerTextAm: GLOBAL_SETTINGS.witBannerTextAm, witBannerTextEn: GLOBAL_SETTINGS.witBannerTextEn, minWithdrawLimit: GLOBAL_SETTINGS.minWithdrawLimit, cardGridSeed: roundCardGridSeed,
             takenCount: globalTakenTickets.length,
@@ -5703,7 +5711,10 @@ setInterval(() => {
         });
         
         if (gameClock <= 0) {
-            if(Object.keys(activePlayers).length > 1) {
+            if (kazenaIsEmpty()) {
+                gameClock = GLOBAL_SETTINGS.gameTimer;
+                botFillHolds = 0;
+            } else if(Object.keys(activePlayers).length > 1) {
                 flushUnfiredBotCards();
                 botFillHolds = 0; 
                 gameState = "PLAYING"; gameClock = 4; 
@@ -5741,6 +5752,7 @@ setInterval(() => {
         if (gameClock <= 0) {
             gameClock = 4;
             if (roundResolutionLocked) return;
+            if (kazenaIsEmpty()) return;
             // A seat that committed after the index was built is still in this round.
             gameEngine.hydratePlayersFromEntries(activePlayers, committedRoundEntriesCache);
             const seatedCards = gameEngine.listParticipatingCards(activePlayers).length;
@@ -6252,6 +6264,10 @@ io.on('connection', (socket) => {
     
     socket.on('buy_tickets', async (data) => {
         if(GLOBAL_SETTINGS.isGamePaused || gameState !== "WAITING") return;
+        if (kazenaIsEmpty()) {
+            socket.emit('bet_error', '❌ ካዝናው ባዶ ነው (0 ብር)! ለጊዜው ጌሙን መቀላቀል አይቻልም። እባክዎ ቆይተው ይሞክሩ።');
+            return;
+        }
         if (!Number.isInteger(gameId) || gameId <= 0) {
             socket.emit('bet_error', '❌ ዙሩ እየተዘጋጀ ነው። እባክዎ ትንሽ ይጠብቁ።');
             return;
