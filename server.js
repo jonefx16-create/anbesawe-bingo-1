@@ -282,6 +282,7 @@ const SystemSettings = mongoose.model('SystemSettings', new mongoose.Schema({
     inviteBonus: { type: Number, default: 10 }, 
     adminProfitPercent: { type: Number, default: 15 },
     maxTicketsPerUser: { type: Number, default: 4 },
+    minPlayersToStart: { type: Number, default: 5 },
     minWithdrawLimit: { type: Number, default: 50 },
     winPopupTimer: { type: Number, default: 12 },
     jackpotBoostAmount: { type: Number, default: 0 },
@@ -728,6 +729,7 @@ async function loadSettings() {
         inviteBonus: s.inviteBonus !== undefined ? s.inviteBonus : 10,
         adminProfitPercent: s.adminProfitPercent !== undefined ? s.adminProfitPercent : 15, 
         maxTicketsPerUser: s.maxTicketsPerUser !== undefined ? s.maxTicketsPerUser : 4,
+        minPlayersToStart: s.minPlayersToStart !== undefined ? s.minPlayersToStart : 5,
         minWithdrawLimit: s.minWithdrawLimit !== undefined ? s.minWithdrawLimit : 50,
         winPopupTimer: s.winPopupTimer !== undefined ? s.winPopupTimer : 12,
         jackpotBoostAmount: s.jackpotBoostAmount !== undefined ? s.jackpotBoostAmount : 0,
@@ -3005,6 +3007,7 @@ app.post('/api/admin/update-settings', auth, async (req, res) => {
     if(req.body.inviteBonus !== undefined) s.inviteBonus = req.body.inviteBonus;
     if(req.body.adminProfitPercent !== undefined) s.adminProfitPercent = req.body.adminProfitPercent; 
     if(req.body.maxTicketsPerUser !== undefined) s.maxTicketsPerUser = req.body.maxTicketsPerUser; 
+    if(req.body.minPlayersToStart !== undefined) s.minPlayersToStart = Math.max(1, Math.floor(Number(req.body.minPlayersToStart)) || 5);
     
     if(req.body.minWithdrawLimit !== undefined) s.minWithdrawLimit = req.body.minWithdrawLimit;
     
@@ -5691,6 +5694,7 @@ setInterval(() => {
         syncPrizePoolFromSeats();
         io.emit('game_status', { 
             state: gameState, timer: gameClock, totalPrizePool, jackpotBoost: jackpotBoostAmount,
+            minPlayers: gameEngine.requiredPlayersToStart(GLOBAL_SETTINGS),
             totalTickets, ticketPrice: GLOBAL_SETTINGS.ticketPrice, vaultTransferEnabled: GLOBAL_SETTINGS.vaultTransferEnabled !== false, calledNumbers, playersCount: Object.keys(activePlayers).length, gameId, 
             maxTickets: GLOBAL_SETTINGS.maxTicketsPerUser, depBannerTextAm: GLOBAL_SETTINGS.depBannerTextAm, depBannerTextEn: GLOBAL_SETTINGS.depBannerTextEn, witBannerTextAm: GLOBAL_SETTINGS.witBannerTextAm, witBannerTextEn: GLOBAL_SETTINGS.witBannerTextEn, minWithdrawLimit: GLOBAL_SETTINGS.minWithdrawLimit, cardGridSeed: roundCardGridSeed,
             takenCount: globalTakenTickets.length,
@@ -5703,7 +5707,7 @@ setInterval(() => {
         });
         
         if (gameClock <= 0) {
-            if(Object.keys(activePlayers).length > 1) {
+            if(gameEngine.roomIsFilled(Object.keys(activePlayers).length, GLOBAL_SETTINGS)) {
                 flushUnfiredBotCards();
                 botFillHolds = 0; 
                 gameState = "PLAYING"; gameClock = 4; 

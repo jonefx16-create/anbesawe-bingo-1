@@ -1045,6 +1045,9 @@
 
                     <label style="font-weight:bold; color:var(--purple);">🔢 Max Tickets per user</label>
                     <div style="display:flex; gap:10px; margin-bottom: 10px;"><input type="number" id="set-max-tickets" placeholder="e.g. 4"><button class="action-btn" onclick="updateSettings('maxtickets')">Save</button></div>
+
+                    <label style="font-weight:bold; color:var(--purple);">👥 Players required to start a round</label>
+                    <div style="display:flex; gap:10px; margin-bottom: 10px;"><input type="number" id="set-min-players" min="1" placeholder="e.g. 5"><button class="action-btn" onclick="updateSettings('minplayers')">Save</button></div>
                     
                     <label style="font-weight:bold; color:var(--red);">📤 Minimum Withdraw (ETB)</label>
                     <div style="display:flex; gap:10px; margin-bottom: 10px;">
@@ -2277,6 +2280,7 @@ async function submitManualDeposit() {
                 safeUpdate('set-timer', data.settings.gameTimer || 40);
                 safeUpdate('bot-ramp-minutes', data.settings.botRampMinutes != null ? data.settings.botRampMinutes : 30);
                 safeUpdate('set-max-tickets', data.settings.maxTicketsPerUser !== undefined ? data.settings.maxTicketsPerUser : 4);
+                safeUpdate('set-min-players', data.settings.minPlayersToStart !== undefined ? data.settings.minPlayersToStart : 5);
                 safeUpdate('set-min-withdraw', data.settings.minWithdrawLimit !== undefined ? data.settings.minWithdrawLimit : 50);
                 
                 safeUpdate('set-jackpot-boost', data.settings.jackpotBoostAmount !== undefined ? data.settings.jackpotBoostAmount : 0);
@@ -4043,6 +4047,7 @@ async function submitManualDeposit() {
         if(type === 'profit') { let prof = document.getElementById('set-admin-profit').value; if(!prof || prof < 0 || prof > 100) return alert("0-100!"); payload.adminProfitPercent = Number(prof); }
         if(type === 'price') { let pr = document.getElementById('set-price').value; if(!pr) return alert("Enter price!"); payload.ticketPrice = Number(pr); } 
         if(type === 'timer') { let tm = document.getElementById('set-timer').value; if(!tm) return alert("Enter timer!"); payload.gameTimer = Number(tm); } 
+        if(type === 'minplayers') { let mp = document.getElementById('set-min-players').value; if(!mp || mp < 1) return alert("Enter number!"); payload.minPlayersToStart = Number(mp); }
         if(type === 'maxtickets') { let mt = document.getElementById('set-max-tickets').value; if(!mt || mt < 1) return alert("Enter number!"); payload.maxTicketsPerUser = Number(mt); }
         if(type === 'minwithdraw') { 
             let mw = document.getElementById('set-min-withdraw').value; 

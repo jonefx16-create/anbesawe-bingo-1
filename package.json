@@ -5,7 +5,7 @@
   "main": "server.js",
   "scripts": {
     "start": "node --max-old-space-size=450 server.js",
-    "test": "node public/lobbyUi.test.js && node promoterDesk.test.js && node mobileOpsPanel.test.js && node game/gameHistoryQuery.test.js && node game/birrBalance.test.js && node game/smsForwarderWebhook.test.js && node claimBroadcast.test.js && node cooldownManager.test.js && node contactGuard.test.js && node adminLiveView.test.js && node adminLabels.test.js && node game/divisionGuard.test.js && node game/botCartelaCap.test.js && node game/highStakeBotPace.test.js && node game/vaultSettlement.test.js && node game/vaultRound.test.js && node game/payoutSplit.test.js && node game/vaultCapacity.test.js && node game/settlementEndToEnd.test.js && node game/gameEngine.test.js && node game/roundTiming.sim.js && node game/lineIndex.sim.js"
+    "test": "node public/lobbyUi.test.js && node promoterDesk.test.js && node mobileOpsPanel.test.js && node game/gameHistoryQuery.test.js && node game/birrBalance.test.js && node game/smsForwarderWebhook.test.js && node claimBroadcast.test.js && node cooldownManager.test.js && node contactGuard.test.js && node adminLiveView.test.js && node adminLabels.test.js && node game/divisionGuard.test.js && node game/botCartelaCap.test.js && node game/highStakeBotPace.test.js && node game/vaultSettlement.test.js && node game/vaultRound.test.js && node game/payoutSplit.test.js && node game/vaultCapacity.test.js && node game/roomFill.test.js && node game/settlementEndToEnd.test.js && node game/gameEngine.test.js && node game/roundTiming.sim.js && node game/lineIndex.sim.js"
   },
   "dependencies": {
     "express": "^4.18.2",
