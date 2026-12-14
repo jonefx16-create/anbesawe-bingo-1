@@ -326,7 +326,7 @@ test('the ball guard sits after every picker fallback and before the ball is cal
     const pushAt = server.indexOf('calledNumbers.push(numToCall)');
     assert.ok(safetyAt !== -1 && swapAt > safetyAt, 'it runs after the safe-pool fallback');
     assert.ok(pushAt > swapAt, 'it runs before the ball is called');
-    const block = server.slice(server.lastIndexOf('if (!ballAlreadyCalled && eligCtx.payoutBlocked)', swapAt), pushAt);
+    const block = server.slice(server.lastIndexOf('if (!ballAlreadyCalled) {', swapAt), pushAt);
     assert.ok(block.includes('winForBlocked') && block.includes('winForEligibleReal') && block.includes('winForDepositor') && block.includes('restrictedHits.fourCorner'));
     assert.ok(block.includes('collectSameBallWinners'), 'it also asks the same check settlement uses');
     assert.ok(block.includes('if (steered.swapped) numToCall = steered.num'));

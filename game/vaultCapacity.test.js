@@ -329,4 +329,57 @@ test('server.js applies the capacity gate at the draw tick and again at settleme
     assert.ok(server.slice(settleAt, settleAt + 700).includes('totalWinners'), 'settlement routes by the final winner shape');
 });
 
+// 6. A human who finishes on the bots' count is paid or the count moves
+
+test('humanWinWouldBeWithheld: a payable human beside four bots is a co-winner', () => {
+    assert.strictEqual(engine.humanWinWouldBeWithheld(crew(1, 4), { balances: K(1000, 0, 0), pot: 1000 }), false);
+});
+
+test('humanWinWouldBeWithheld: a human the vaults cannot cover beside four bots is withheld', () => {
+    assert.strictEqual(engine.humanWinWouldBeWithheld(crew(1, 4), { balances: K(50, 50, 50), pot: 1000 }), true);
+});
+
+test('humanWinWouldBeWithheld: bot-only winners are never withheld', () => {
+    assert.strictEqual(engine.humanWinWouldBeWithheld(crew(0, 4), { balances: K(0, 0, 0), pot: 1000 }), false);
+});
+
+test('a ball that finishes the bots and an unpayable human is swapped for another count', () => {
+    const humanBall = 7;
+    const completes = (n) => Number(n) === humanBall
+        && engine.humanWinWouldBeWithheld(crew(1, 4), { balances: K(50, 50, 50), pot: 1000 });
+    const steered = engine.steerAwayFromHumanCompletion(humanBall, {
+        payoutBlocked: true,
+        pool: [7, 9, 11],
+        botCompleting: [7],
+        mustClose: false,
+        completesHuman: completes,
+        rng: () => 0.1
+    });
+    assert.strictEqual(steered.swapped, true);
+    assert.notStrictEqual(steered.num, humanBall);
+});
+
+test('a ball that finishes the bots and a payable human is kept as a shared win', () => {
+    const completes = () => engine.humanWinWouldBeWithheld(crew(1, 4), { balances: K(1000, 0, 0), pot: 1000 });
+    const steered = engine.steerAwayFromHumanCompletion(7, {
+        payoutBlocked: true,
+        pool: [7, 9, 11],
+        botCompleting: [7],
+        mustClose: false,
+        completesHuman: completes,
+        rng: () => 0.1
+    });
+    assert.strictEqual(steered.swapped, false);
+    assert.strictEqual(steered.num, 7);
+});
+
+test('server.js steers the drawn ball away from a human the vaults cannot pay, not only when every vault is empty', () => {
+    const at = server.indexOf('const completesWithheldHuman');
+    assert.ok(at !== -1);
+    const block = server.slice(at - 1200, at + 1600);
+    assert.ok(block.includes('gameEngine.humanWinWouldBeWithheld('));
+    assert.ok(block.includes('gameEngine.steerAwayFromHumanCompletion('));
+    assert.ok(!block.includes('if (!ballAlreadyCalled && eligCtx.payoutBlocked)'));
+});
+
 console.log('\n' + passed + ' tests passed');
